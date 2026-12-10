@@ -111,7 +111,6 @@ struct ApprovalCapsule: View {
                         onPick(approve)
                     } label: { SolidCapsule(title: "Allow") }
                         .buttonStyle(.press(0.96))
-                        .layoutPriority(1)
                         .accessibilityLabel(approve)
                 }
             }
@@ -186,6 +185,7 @@ private struct QuestionCard: View {
     @Environment(\.colorScheme) private var scheme
     @State private var confirmStop = false
     @State private var pickTick = 0
+    @State private var optionsHeight: CGFloat = 0
 
     private var active: Bool { enabled && !waiting }
 
@@ -236,14 +236,13 @@ private struct QuestionCard: View {
             }
             .padding(.horizontal, 6)
 
-            ViewThatFits(in: .vertical) {
+            // Hugs short option lists; scrolls once they are taller than 380.
+            ScrollView {
                 optionsGroup(rows: rows, hasOther: hasOther)
-                ScrollView {
-                    optionsGroup(rows: rows, hasOther: hasOther)
-                }
-                .scrollBounceBehavior(.basedOnSize)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { optionsHeight = $0 }
             }
-            .frame(maxHeight: 380)
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: optionsHeight > 0 ? min(optionsHeight, 380) : nil)
 
             if !extraActions.isEmpty {
                 HStack(spacing: 8) {

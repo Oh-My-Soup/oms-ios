@@ -329,6 +329,32 @@ func buildDemoUiState(nowMs: Int64 = nowMs()) -> SessionUiState {
         loadingOlder: false,
         pending: [sampleApprovalRequest(), sampleAskMultiSelect()],
         agents: agents,
-        toasts: [Toast(id: 1, level: .info, text: "retry 1/3: overloaded_error", atMs: nowMs)]
+        toasts: [Toast(id: 1, level: .info, text: "retry 1/3: overloaded_error", atMs: nowMs)],
+        controls: HostControls(commands: true, models: true, modelPicker: true, rewind: true),
+        commands: [
+            CommandInfo(name: "model", description: "Switch the model or thinking level"),
+            CommandInfo(name: "subagents", description: "List and manage running subagents"),
+            CommandInfo(name: "compact", description: "Summarize the conversation to free context", hint: "[instructions]"),
+            CommandInfo(name: "rewind", description: "Go back to before your last prompt"),
+            CommandInfo(name: "plan", description: "Toggle plan mode: think first, no edits"),
+            CommandInfo(name: "review", description: "Review the working tree", source: "skill"),
+        ],
+        models: ModelCatalog(
+            models: [
+                ModelInfo(provider: "anthropic", id: "claude-haiku-4-5", name: "Claude Haiku 4.5", reasoning: true, contextWindow: 200_000),
+                ModelInfo(provider: "anthropic", id: "claude-opus-4-5", name: "Claude Opus 4.5", reasoning: true, contextWindow: 200_000, scoped: true),
+                ModelInfo(provider: "anthropic", id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5", reasoning: true, contextWindow: 1_000_000, scoped: true),
+                ModelInfo(provider: "openai", id: "gpt-5", name: "GPT-5", reasoning: true, contextWindow: 400_000, scoped: true),
+                ModelInfo(provider: "google", id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", reasoning: true, contextWindow: 1_000_000),
+            ],
+            roles: [
+                RoleModel(role: "smol", provider: "anthropic", id: "claude-haiku-4-5"),
+                RoleModel(role: "default", provider: "anthropic", id: "claude-opus-4-5"),
+                RoleModel(role: "slow", provider: "openai", id: "gpt-5"),
+            ],
+            currentKey: "anthropic/claude-opus-4-5",
+            thinkingLevel: "high",
+            thinkingLevels: ["off", "auto", "low", "medium", "high", "xhigh"]
+        )
     )
 }
