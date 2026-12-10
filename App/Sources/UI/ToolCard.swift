@@ -18,10 +18,12 @@ private let expandedMaxChars = 80_000
 struct ToolCard: View, Equatable {
     let call: ToolCallView
 
-    @State private var expanded = false
+    @State private var expanded: Bool
 
-    init(call: ToolCallView) {
+    /// `initiallyExpanded` comes from Settings › Expand Tool Output; the user can still toggle each card.
+    init(call: ToolCallView, initiallyExpanded: Bool = false) {
         self.call = call
+        _expanded = State(initialValue: initiallyExpanded)
     }
 
     static func == (lhs: ToolCard, rhs: ToolCard) -> Bool { lhs.call == rhs.call }

@@ -57,3 +57,105 @@ jobs:
         with:
           name: oms-remote-ios-unsigned
           path: OmsRemote-unsigned.ipa
+
+  # Runs the app in an iOS 26 Simulator: screenshots of the main screens, a screen recording of
+  # the demo, and a CPU sample of the app (shows a hang). Results go to the `ci-screenshots`
+  # branch (force-pushed, one commit) so they can be viewed without logging in to GitHub.
+  simulator:
+    runs-on: macos-26
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        run: |
+          git clone --no-checkout "https://github.com/${GITHUB_REPOSITORY}.git" .
+          git fetch origin "$GITHUB_SHA"
+          git checkout --detach "$GITHUB_SHA"
+
+      - name: Select Xcode 26
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+
+      - name: Build for the simulator
+        run: |
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild \
+            -project OmsRemote.xcodeproj \
+            -scheme OmsRemote \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Boot a simulator
+        run: |
+          RUNTIME=$(xcrun simctl list runtimes -j | python3 -c 'import json,sys
+          rs=[r for r in json.load(sys.stdin)["runtimes"] if r["platform"]=="iOS" and r["isAvailable"] and r["version"].startswith("26")]
+          print(sorted(rs,key=lambda r:[int(x) for x in r["version"].split(".")])[-1]["identifier"])')
+          DEVICE_TYPE=$(xcrun simctl list devicetypes -j | python3 -c 'import json,sys
+          ts=[t["identifier"] for t in json.load(sys.stdin)["devicetypes"] if "iPhone" in t["name"] and "Pro" in t["name"] and "Max" not in t["name"]]
+          print(ts[-1])')
+          echo "runtime=$RUNTIME type=$DEVICE_TYPE"
+          UDID=$(xcrun simctl create oms "$DEVICE_TYPE" "$RUNTIME")
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl status_bar "$UDID" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3
+          xcrun simctl install "$UDID" build/Build/Products/Debug-iphonesimulator/OmsRemote.app
+
+      - name: Capture screens
+        run: |
+          set +e
+          mkdir -p shots
+          APP=dev.oms.remote
+          shoot() { # name, appearance, launch args...
+            name=$1; look=$2; shift 2
+            xcrun simctl ui "$UDID" appearance "$look"
+            xcrun simctl terminate "$UDID" $APP 2>/dev/null
+            xcrun simctl launch "$UDID" $APP "$@"
+            sleep 6
+            xcrun simctl io "$UDID" screenshot "shots/$name-$look.png"
+          }
+          for look in dark light; do
+            shoot home $look
+            shoot settings $look -OmsOpenSettings YES
+          done
+          # Demo: record it and sample the app to catch a hang.
+          xcrun simctl ui "$UDID" appearance dark
+          xcrun simctl terminate "$UDID" $APP 2>/dev/null
+          xcrun simctl io "$UDID" recordVideo --codec h264 --force shots/demo.mp4 &
+          REC=$!
+          xcrun simctl launch "$UDID" $APP -OmsOpenDemo YES
+          sleep 8
+          xcrun simctl io "$UDID" screenshot shots/demo-dark.png
+          PID=$(pgrep -f "OmsRemote.app/OmsRemote" | head -1)
+          if [ -n "$PID" ]; then sample "$PID" 3 -file shots/demo-sample.txt; else echo "app not running (crashed?)" > shots/demo-sample.txt; fi
+          sleep 4
+          xcrun simctl io "$UDID" screenshot shots/demo-dark-later.png
+          kill -INT $REC; wait $REC
+          xcrun simctl ui "$UDID" appearance light
+          sleep 2
+          xcrun simctl io "$UDID" screenshot shots/demo-light.png
+          # Crash logs written by the simulator, if any.
+          cp ~/Library/Logs/DiagnosticReports/OmsRemote* shots/ 2>/dev/null
+          ls -la shots
+          exit 0
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: simulator-screens
+          path: shots
+
+      - name: Publish to the ci-screenshots branch
+        if: github.event_name == 'push'
+        run: |
+          cd shots
+          echo "Built from $GITHUB_SHA" > README.md
+          git init -q --object-format=sha256 -b ci-screenshots
+          git -c user.name=ci -c user.email=ci@users.noreply.github.com add -A
+          git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "Simulator screens for $GITHUB_SHA"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" ci-screenshots

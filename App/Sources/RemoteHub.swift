@@ -101,7 +101,7 @@ final class RemoteHub {
         guard let raw = store.rawLink(for: host), let link = try? CollabSessions.parseLink(raw) else {
             throw RemoteHubError(AppStrings.errorLinkUnreadable)
         }
-        let next = SessionStore(session: CollabSessions.open(link: link, deviceName: UIDevice.current.name))
+        let next = SessionStore(session: CollabSessions.open(link: link, deviceName: AppSettings.shared.resolvedDeviceName))
         next.onFinish = { [weak self] store, reason in self?.sessionFinished(store, reason: reason) }
         replaceSession(next, hostId: hostId)
         next.start()

@@ -22,7 +22,7 @@ private let completionDebounceMs: Int64 = 150
 private let followUpHoldMs: Int64 = 1_200
 
 private enum SessionSheet: String, Identifiable {
-    case agents, commands, models
+    case agents, commands, models, settings
     var id: String { rawValue }
 }
 
@@ -109,7 +109,6 @@ struct SessionScreenImpl: View {
                 onLoadOlder: { actions.loadOlder() },
                 onRewind: writable && controls.rewind ? { confirmRewind = $0 } : nil
             )
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
             .overlay(alignment: .bottom) { toastOverlay }
             .safeAreaBar(edge: .top) {
                 if phase != .live {
@@ -125,9 +124,11 @@ struct SessionScreenImpl: View {
             .navigationBarBackButtonHidden(true)
             .toolbar { toolbarContent }
         }
+        // Measured on the whole screen, which its bars cannot resize (no layout feedback loop).
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
         .animation(.smooth(duration: 0.3), value: phase)
-        .sensoryFeedback(trigger: phase) { _, newPhase in newPhase.isTerminal ? .error : nil }
-        .sensoryFeedback(trigger: shownToast?.id) { _, newId in
+        .appHaptic(trigger: phase) { _, newPhase in newPhase.isTerminal ? .error : nil }
+        .appHaptic(trigger: shownToast?.id) { _, newId in
             guard newId != nil, let level = shownToast?.level else { return nil }
             switch level {
             case .error: return .error
@@ -346,6 +347,8 @@ struct SessionScreenImpl: View {
                 onPickThinking: { actions.setThinking($0) },
                 onSearch: { actions.searchModels($0) }
             )
+        case .settings:
+            SettingsView()
         }
     }
 
@@ -397,6 +400,7 @@ struct SessionScreenImpl: View {
                 state.agents.isEmpty ? "Agents" : "Agents (\(state.agents.count))",
                 systemImage: "point.3.connected.trianglepath.dotted"
             ) { sheet = .agents }
+            Button("Settings", systemImage: "gearshape") { sheet = .settings }
             Divider()
             Button("Disconnect", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive, action: onDisconnect)
         } label: {
@@ -496,7 +500,7 @@ private struct SessionTitle: View {
             if let level = header?.thinkingLevel, !level.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 ThinkingLevelChip(level: level)
             }
-            if let percent = header?.contextPercent {
+            if let percent = header?.contextPercent, AppSettings.shared.showTokenUsage {
                 ContextMeter(percent: percent)
             }
         }

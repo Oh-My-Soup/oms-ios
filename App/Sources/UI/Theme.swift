@@ -10,7 +10,8 @@ import UIKit
  *   glass from the system automatically: don't paint backgrounds behind them.
  * - Content (transcript rows, cards, lists) uses system semantic colors and grouped backgrounds,
  *   hierarchical foreground styles (`.primary/.secondary/.tertiary`) and SF Symbols.
- * - Brand color is only the app tint (slate blue). Status colors are system colors.
+ * - Brand color is only the app tint (system indigo, so prominent glass buttons keep white-on-color
+ *   contrast in both appearances). Status colors are system colors.
  *
  * The `Oms.<slot>` names below are kept so ported code compiles; they all resolve to adaptive
  * system colors. Prefer `.foregroundStyle(.secondary)`, `.background(.fill.tertiary)`, glass,
@@ -38,8 +39,8 @@ extension Color {
 }
 
 enum Oms {
-    /// App tint (brand slate blue). Set once on the root; use `.tint` / `Color.accentColor` elsewhere.
-    static let accent = Color(light: 0x3B5BA5, dark: 0x8FAEFF)
+    /// App tint (system indigo). Set once on the root; use `.tint` / `Color.accentColor` elsewhere.
+    static let accent = Color.indigo
 
     // MARK: Semantic slots → system colors
 
@@ -104,11 +105,35 @@ enum Oms {
     static let cardRadius: CGFloat = 18
 }
 
-/// Root wrapper for every screen: tint only; backgrounds are the system's.
+/// Root wrapper for every screen: tint and the Settings › Appearance choice; backgrounds are the system's.
 struct OmsTheme<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        content.tint(Oms.accent)
+        content
+            .tint(Oms.accent)
+            .preferredColorScheme(AppSettings.shared.theme.colorScheme)
+    }
+}
+
+/// A Settings-style icon: a white SF Symbol on a colored rounded square.
+struct IconTile: View {
+    let systemName: String
+    let color: Color
+    var size: CGFloat = 29
+
+    init(_ systemName: String, color: Color, size: CGFloat = 29) {
+        self.systemName = systemName
+        self.color = color
+        self.size = size
+    }
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.system(size: size * 0.52, weight: .medium))
+            .foregroundStyle(Color.white)
+            .frame(width: size, height: size)
+            .background(color.gradient, in: .rect(cornerRadius: size * 0.24, style: .continuous))
+            .accessibilityHidden(true)
     }
 }

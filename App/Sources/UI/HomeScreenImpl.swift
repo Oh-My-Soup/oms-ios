@@ -1,10 +1,11 @@
 import SwiftUI
 
 /*
- * Home (port of HomeScreenImpl.kt, restyled for iOS 26): saved hosts in an inset-grouped list
- * (tap to Connect / Open, swipe or long-press to rename/delete), a glass notifications banner,
- * an empty state with the pairing steps, and a floating glass bar with Paste a link / Scan QR.
- * The paste flow is a medium-detent sheet with a Form.
+ * Home (port of HomeScreenImpl.kt, restyled as a first-party iOS 26 screen): saved hosts in an
+ * inset-grouped list with Settings-style icon tiles (tap to Connect / Open, swipe or long-press
+ * to rename/delete), a notifications row when they're off, an empty state with the pairing steps,
+ * a toolbar with Settings and a More menu (Try demo, Paste a link), and a floating glass bar with
+ * Paste a link / Scan QR. The paste flow is a medium-detent sheet with a Form; Settings is a sheet.
  */
 struct HomeScreenImpl: View {
     let hosts: [HostEntry]
@@ -25,37 +26,33 @@ struct HomeScreenImpl: View {
     @State private var renameTarget: HostEntry?
     @State private var renameText = ""
     @State private var deleteTarget: HostEntry?
+    @State private var showSettings = false
 
     var body: some View {
         NavigationStack {
             List {
                 if notificationsBlocked {
                     Section {
-                        NotificationsBanner(onAllow: onRequestNotifications)
-                            .listRowInsets(EdgeInsets())
-                            .listRowBackground(Color.clear)
+                        NotificationsRow(onAllow: onRequestNotifications)
                     }
                 }
                 if hosts.isEmpty {
-                    Section {
-                        EmptyHosts()
-                            .listRowBackground(Color.clear)
-                    }
+                    EmptyHosts()
                 } else {
-                    Section("Saved hosts") {
+                    Section {
                         ForEach(hosts) { host in
                             hostRow(host)
                         }
+                    } header: {
+                        Text("Hosts")
+                    } footer: {
+                        Text("Run /collab in oms on your computer to share a session, then scan its QR code.")
                     }
-                }
-                Section {
-                    Button("Demo", systemImage: "play.rectangle", action: onOpenDemo)
-                        .frame(maxWidth: .infinity)
-                        .listRowBackground(Color.clear)
                 }
             }
             .listStyle(.insetGrouped)
             .navigationTitle("oms remote")
+            .toolbar { toolbarContent }
             .safeAreaInset(edge: .bottom) { actionBar }
             .sheet(isPresented: $pasteOpen) {
                 PasteLinkSheet(
@@ -67,6 +64,12 @@ struct HomeScreenImpl: View {
                 )
                 .presentationDetents([.medium, .large])
             }
+            .sheet(isPresented: $showSettings) {
+                SettingsView(onOpenDemo: onOpenDemo)
+            }
+        }
+        .onAppear {
+            if LaunchSwitches.consumeOpenSettings() { showSettings = true }
         }
         // A pairing problem (bad paste, scan error) shows in the paste sheet, like Android's paste section.
         .onChange(of: linkError, initial: true) { _, error in
@@ -77,7 +80,7 @@ struct HomeScreenImpl: View {
                 pasteOpen = true
             }
         }
-        .sensoryFeedback(trigger: linkError) { _, error in error != nil ? SensoryFeedback.error : nil }
+        .appHaptic(trigger: linkError) { _, error in error != nil ? SensoryFeedback.error : nil }
         .alert("Rename host", isPresented: isPresent($renameTarget), presenting: renameTarget) { host in
             TextField("Name", text: $renameText)
             Button("Cancel", role: .cancel) {}
@@ -96,6 +99,29 @@ struct HomeScreenImpl: View {
         }
     }
 
+    // MARK: Toolbar
+
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Menu {
+                Button("Try Demo", systemImage: "play.rectangle", action: onOpenDemo)
+                Button("Paste a Link", systemImage: "link") { pasteOpen = true }
+            } label: {
+                Image(systemName: "ellipsis")
+            }
+            .accessibilityLabel("More")
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button {
+                showSettings = true
+            } label: {
+                Image(systemName: "gearshape")
+            }
+            .accessibilityLabel("Settings")
+        }
+    }
+
     // MARK: Rows
 
     private func hostRow(_ host: HostEntry) -> some View {
@@ -103,6 +129,8 @@ struct HomeScreenImpl: View {
         return Button { onOpenHost(host) } label: {
             HostRow(host: host, active: active)
         }
+        // Rows read as content, not as accent-colored buttons.
+        .tint(Color.primary)
         .accessibilityHint(active ? "Open session" : "Connect")
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button { deleteTarget = host } label: { Label("Delete", systemImage: "trash") }
@@ -120,7 +148,8 @@ struct HomeScreenImpl: View {
         GlassEffectContainer(spacing: 12) {
             HStack(spacing: 12) {
                 Button { pasteOpen = true } label: {
-                    Label("Paste a link", systemImage: "link")
+                    Label("Paste Link", systemImage: "link")
+                        .fontWeight(.medium)
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glass)
@@ -134,7 +163,8 @@ struct HomeScreenImpl: View {
             .controlSize(.large)
         }
         .padding(.horizontal, 20)
-        .padding(.bottom, 8)
+        .padding(.top, 8)
+        .padding(.bottom, 4)
     }
 
     private func startRename(_ host: HostEntry) {
@@ -159,136 +189,114 @@ private struct HostRow: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            Image(systemName: "laptopcomputer")
-                .font(.title3)
-                .foregroundStyle(active ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                .frame(width: 40, height: 40)
-                .background(
-                    Circle().fill(active ? AnyShapeStyle(Color.accentColor.opacity(0.15)) : AnyShapeStyle(.fill.tertiary))
-                )
-            VStack(alignment: .leading, spacing: 3) {
+            IconTile("laptopcomputer", color: active ? Color.green : Color(.systemGray), size: 38)
+            VStack(alignment: .leading, spacing: 2) {
                 Text(host.name)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(.primary)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(Color(.label))
                     .lineLimit(1)
-                Text(host.relayHost)
-                    .font(Oms.monoSmall)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                HStack(spacing: 8) {
-                    AccessBadge(canWrite: host.canWrite)
-                    TimelineView(.periodic(from: .now, by: 60)) { context in
-                        Text(lastConnected(now: context.date))
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    subtitle(now: context.date)
                 }
-                .padding(.top, 2)
+                .font(.footnote)
+                .foregroundStyle(Color(.secondaryLabel))
+                .lineLimit(1)
+                .truncationMode(.tail)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if active {
-                HStack(spacing: 5) {
-                    Circle().fill(.green).frame(width: 7, height: 7)
-                    Text("Open")
-                }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.tint)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(Capsule().fill(Color.accentColor.opacity(0.15)))
+                LiveBadge()
             }
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Color(.tertiaryLabel))
+                .accessibilityHidden(true)
         }
-        .padding(.vertical, 4)
-        .contentShape(Rectangle())
+        .padding(.vertical, 2)
+        .contentShape(.rect)
+    }
+
+    /// "relay.host · Full control · 5 min ago" (the relay only when it differs from the name).
+    private func subtitle(now: Date) -> Text {
+        let relay = host.relayHost
+        let prefix = !relay.isEmpty && relay.caseInsensitiveCompare(host.name) != .orderedSame ? "\(relay) · " : ""
+        let icon = Image(systemName: host.canWrite ? "keyboard" : "eye")
+        let access = host.canWrite ? "Full control" : "View only"
+        let time = lastConnected(now: now)
+        return Text("\(prefix)\(icon) \(access) · \(time)")
     }
 
     private func lastConnected(now: Date) -> String {
-        guard let ms = host.lastConnectedMs else { return "never connected" }
+        guard let ms = host.lastConnectedMs else { return "Never connected" }
         return relativeTime(ms, now: Int64(now.timeIntervalSince1970 * 1000))
     }
 }
 
-private struct AccessBadge: View {
-    let canWrite: Bool
-
+private struct LiveBadge: View {
     var body: some View {
-        Label(canWrite ? "control" : "view only", systemImage: canWrite ? "slider.horizontal.3" : "eye")
-            .labelStyle(BadgeLabelStyle())
-            .font(.caption.weight(.medium))
-            .foregroundStyle(canWrite ? AnyShapeStyle(.teal) : AnyShapeStyle(.secondary))
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(canWrite ? AnyShapeStyle(Color.teal.opacity(0.14)) : AnyShapeStyle(.fill.tertiary))
-            )
-    }
-}
-
-private struct BadgeLabelStyle: LabelStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 3) {
-            configuration.icon.imageScale(.small)
-            configuration.title
+        HStack(spacing: 4) {
+            Circle().fill(Color.green).frame(width: 6, height: 6)
+            Text("Live")
         }
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(Color.green)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(Color.green.opacity(0.15), in: .capsule)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Live session")
     }
 }
 
-// MARK: - Banner and empty state
+// MARK: - Notifications row and empty state
 
-private struct NotificationsBanner: View {
+private struct NotificationsRow: View {
     let onAllow: () -> Void
 
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
-            Image(systemName: "bell.slash.fill")
-                .font(.title3)
-                .foregroundStyle(.orange)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Notifications are off")
-                    .font(.headline)
-                Text("Allow them to hear when the agent needs your approval or finishes a turn.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+            IconTile("bell.slash.fill", color: .orange, size: 38)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Notifications Are Off")
+                    .font(.body.weight(.medium))
+                Text("Turn them on to hear when the agent needs your approval or finishes a turn.")
+                    .font(.footnote)
+                    .foregroundStyle(Color(.secondaryLabel))
                     .fixedSize(horizontal: false, vertical: true)
-                Button("Allow notifications", action: onAllow)
-                    .buttonStyle(.glassProminent)
+                Button("Turn On Notifications", action: onAllow)
+                    .font(.footnote.weight(.semibold))
+                    .buttonStyle(.borderless)
                     .padding(.top, 4)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(16)
-        .glassEffect(in: .rect(cornerRadius: 20))
+        .padding(.vertical, 4)
     }
 }
 
 private struct EmptyHosts: View {
     var body: some View {
-        VStack(spacing: 8) {
+        Section {
             ContentUnavailableView {
-                Label("Connect to oms", systemImage: "terminal")
+                Label("No Hosts Yet", systemImage: "qrcode.viewfinder")
             } description: {
-                Text("Follow the transcript, send prompts and answer approvals from your phone.")
+                Text("Pair with oms on your computer to follow the session, send prompts and answer approvals from your phone.")
             }
-            VStack(alignment: .leading, spacing: 14) {
-                Step(number: 1) { Text(runCollab) }
-                Step(number: 2) { Text("Tap Scan QR and point the camera at the QR code it prints.") }
-                Step(number: 3) {
-                    Text("Works anywhere your phone can reach the relay, including over Tailscale. The relay only forwards encrypted traffic.")
-                }
-            }
-            .font(.subheadline)
-            .padding(.horizontal, 8)
-            .padding(.bottom, 8)
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 0, trailing: 0))
+        }
+        Section {
+            Step(number: 1) { Text(runCollab) }
+            Step(number: 2) { Text("Tap Scan QR and point the camera at the code it prints.") }
+            Step(number: 3) { Text("That's it: the relay only forwards encrypted traffic, so it works anywhere, including over Tailscale.") }
+        } header: {
+            Text("How to Connect")
         }
     }
 
     private var runCollab: AttributedString {
-        var code = AttributedString(" /collab ")
-        code.font = .system(.subheadline, design: .monospaced)
-        code.backgroundColor = Color(.tertiarySystemFill)
+        var code = AttributedString("/collab")
+        code.font = .system(.subheadline, design: .monospaced).weight(.semibold)
         return AttributedString("On your computer, run ") + code + AttributedString(" in oms.")
     }
 }
@@ -298,17 +306,19 @@ private struct Step<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text("\(number)")
                 .font(.footnote.weight(.bold))
-                .foregroundStyle(.tint)
-                .frame(width: 24, height: 24)
-                .background(Circle().fill(Color.accentColor.opacity(0.15)))
+                .monospacedDigit()
+                .foregroundStyle(Color.white)
+                .frame(width: 22, height: 22)
+                .background(Color.accentColor, in: .circle)
             content
-                .padding(.top, 2)
+                .font(.subheadline)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .padding(.vertical, 2)
     }
 }
 

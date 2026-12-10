@@ -26,6 +26,8 @@ final class AppModel {
 
     init() {
         hub = RemoteHub.shared
+        // CI screenshots: `-OmsOpenDemo YES` launches straight into the demo (argument domain, not persisted).
+        if LaunchSwitches.openDemo { screen = .demo }
     }
 
     /// Saved hosts, most recently connected first (never-connected last, in saved order).

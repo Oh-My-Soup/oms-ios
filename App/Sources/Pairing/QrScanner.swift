@@ -64,7 +64,7 @@ struct QrScannerView: View {
             }
         }
         .environment(\.colorScheme, .dark)
-        .sensoryFeedback(.success, trigger: scanned)
+        .appHaptic(.success, trigger: scanned)
         .task { await checkAccess() }
     }
 

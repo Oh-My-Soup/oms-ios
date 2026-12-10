@@ -114,7 +114,7 @@ struct Composer: View {
         .animation(.smooth(duration: 0.25), value: isStreaming)
         .animation(.smooth(duration: 0.25), value: run?.id)
         .animation(.smooth(duration: 0.25), value: pendingNotice)
-        .sensoryFeedback(.impact(weight: .light), trigger: sendTick)
+        .appHaptic(.impact(weight: .light), trigger: sendTick)
     }
 
     private var inputRow: some View {

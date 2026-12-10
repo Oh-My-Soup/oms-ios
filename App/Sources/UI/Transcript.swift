@@ -14,6 +14,23 @@ import UIKit
 /// Distance from the end (points) that still counts as "at the bottom".
 private let bottomSlack: CGFloat = 32
 
+/// The Settings › Transcript choices a row renders with (part of each row's equality, so a change
+/// re-renders the `.equatable()` rows).
+private struct TranscriptDisplay: Equatable {
+    var hideThinking = false
+    var hideTools = false
+    var expandTools = false
+
+    @MainActor static var current: TranscriptDisplay {
+        let settings = AppSettings.shared
+        return TranscriptDisplay(
+            hideThinking: settings.hideThinking,
+            hideTools: settings.hideToolActivity,
+            expandTools: settings.expandToolOutput
+        )
+    }
+}
+
 struct Transcript: View {
     let items: [TranscriptItem]
     let hasOlder: Bool
@@ -25,7 +42,7 @@ struct Transcript: View {
     /// Offers "Rewind to here" on each prompt; nil when this guest cannot rewind the host.
     var onRewind: ((UserItem) -> Void)? = nil
 
-    @State private var position = ScrollPosition(edge: .bottom)
+    @State private var position = ScrollPosition(idType: String.self)
     @State private var follow = true
     @State private var atBottom = true
     @State private var userScrolling = false
@@ -50,21 +67,27 @@ struct Transcript: View {
         self.onRewind = onRewind
     }
 
-    private struct EndProbe: Equatable {
-        var atBottom: Bool
-        var contentHeight: CGFloat
-        var containerHeight: CGFloat
+    /// What changes when the bottom of the transcript changes: following reacts to this (data),
+    /// never to scroll geometry. Scrolling in response to geometry fed back into the lazy stack's
+    /// row measuring and could loop until the watchdog killed the app (0x8BADF00D).
+    private struct Tail: Equatable {
+        var count: Int
+        var last: TranscriptItem?
+        var showWorking: Bool
     }
 
     var body: some View {
+        let display = TranscriptDisplay.current
+        // Hidden tool rows are left out of the stack (not rendered empty) so they add no spacing.
+        let shown = display.hideTools ? items.filter { !$0.isToolRow } : items
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
                 if hasOlder {
                     LoadOlderRow(loading: loadingOlder, onLoadOlder: onLoadOlder)
                         .id("__older__")
                 }
-                ForEach(items) { item in
-                    TranscriptRow(item: item, onRewind: onRewind)
+                ForEach(shown) { item in
+                    TranscriptRow(item: item, display: display, onRewind: onRewind)
                         .equatable()
                 }
                 if showWorking {
@@ -82,22 +105,17 @@ struct Transcript: View {
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .scrollDismissesKeyboard(.interactively)
         .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
-        .onScrollGeometryChange(for: EndProbe.self) { geo in
+        .onScrollGeometryChange(for: Bool.self) { geo in
             let maxOffset = geo.contentSize.height + geo.contentInsets.bottom - geo.containerSize.height
-            return EndProbe(
-                atBottom: geo.contentOffset.y >= maxOffset - bottomSlack,
-                contentHeight: geo.contentSize.height,
-                containerHeight: geo.containerSize.height
-            )
-        } action: { old, new in
-            atBottom = new.atBottom
-            if userScrolling {
-                // Only user gestures flip `follow`; programmatic scrolls never do.
-                follow = new.atBottom
-            } else if follow && !new.atBottom
-                && (new.contentHeight != old.contentHeight || new.containerHeight != old.containerHeight) {
-                position.scrollTo(edge: .bottom)
-            }
+            return geo.contentOffset.y >= maxOffset - bottomSlack
+        } action: { _, isAtBottom in
+            atBottom = isAtBottom
+            // Only user gestures flip `follow`; programmatic scrolls never do.
+            if userScrolling { follow = isAtBottom }
+        }
+        .onChange(of: Tail(count: items.count, last: items.last, showWorking: showWorking)) {
+            guard follow, !userScrolling else { return }
+            position.scrollTo(edge: .bottom)
         }
         .onScrollPhaseChange { _, newPhase in
             switch newPhase {
@@ -141,12 +159,20 @@ struct Transcript: View {
 
 // MARK: - Rows
 
+private extension TranscriptItem {
+    var isToolRow: Bool {
+        if case .tool = self { return true }
+        return false
+    }
+}
+
 private struct TranscriptRow: View, Equatable {
     let item: TranscriptItem
+    let display: TranscriptDisplay
     let onRewind: ((UserItem) -> Void)?
 
     static func == (lhs: TranscriptRow, rhs: TranscriptRow) -> Bool {
-        lhs.item == rhs.item && (lhs.onRewind == nil) == (rhs.onRewind == nil)
+        lhs.item == rhs.item && lhs.display == rhs.display && (lhs.onRewind == nil) == (rhs.onRewind == nil)
     }
 
     var body: some View {
@@ -154,9 +180,9 @@ private struct TranscriptRow: View, Equatable {
         case .user(let user):
             UserBubble(item: user, onRewind: onRewind.map { rewind in { rewind(user) } })
         case .assistant(let assistant):
-            AssistantMessage(item: assistant)
+            AssistantMessage(item: assistant, display: display)
         case .tool(_, let call):
-            ToolCard(call: call).equatable()
+            ToolCard(call: call, initiallyExpanded: display.expandTools).equatable()
         case .custom(_, let customType, let text):
             CustomRow(customType: customType, text: text)
         case .marker(_, let kind, let text):
@@ -239,6 +265,7 @@ private struct GuestBadge: View {
 
 private struct AssistantMessage: View {
     let item: AssistantItem
+    let display: TranscriptDisplay
 
     var body: some View {
         let blocks = item.blocks
@@ -250,12 +277,19 @@ private struct AssistantMessage: View {
                         MarkdownText(markdown)
                     }
                 case .thinking(let text, let redacted):
-                    ThinkingBlock(text: text, redacted: redacted, live: item.streaming && index == blocks.count - 1)
-                        .equatable()
+                    if !display.hideThinking {
+                        ThinkingBlock(text: text, redacted: redacted, live: item.streaming && index == blocks.count - 1)
+                            .equatable()
+                    }
                 case .tool(let call):
-                    ToolCard(call: call).equatable()
-                        .id(call.toolCallId)
+                    if !display.hideTools {
+                        ToolCard(call: call, initiallyExpanded: display.expandTools).equatable()
+                            .id(call.toolCallId)
+                    }
                 }
+            }
+            if display.hideTools {
+                HiddenToolsLine(calls: toolCalls(blocks))
             }
             if let stop = item.stopReason, stop == "error" || stop == "aborted" {
                 StopReasonChip(reason: stop, message: item.errorMessage)
@@ -270,6 +304,36 @@ private struct AssistantMessage: View {
     private func isTool(_ block: AssistantBlock?) -> Bool {
         if case .tool = block { return true }
         return false
+    }
+
+    private func toolCalls(_ blocks: [AssistantBlock]) -> [ToolCallView] {
+        blocks.compactMap { block in
+            if case .tool(let call) = block { return call }
+            return nil
+        }
+    }
+}
+
+/// With Hide Tool Activity on: one quiet line per assistant message instead of its tool cards.
+private struct HiddenToolsLine: View {
+    let calls: [ToolCallView]
+
+    var body: some View {
+        if !calls.isEmpty {
+            let running = calls.contains { $0.status == .running }
+            let failed = calls.filter { $0.status == .error }.count
+            HStack(spacing: 5) {
+                Image(systemName: "wrench.and.screwdriver")
+                    .symbolEffect(.pulse, options: .repeating, isActive: running)
+                Text(calls.count == 1 ? "1 tool" : "\(calls.count) tools")
+                if failed > 0 {
+                    Text("· \(failed) failed").foregroundStyle(.red)
+                }
+            }
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.secondary)
+            .accessibilityElement(children: .combine)
+        }
     }
 }
 

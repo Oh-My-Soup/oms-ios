@@ -14,6 +14,7 @@ import UserNotifications
  * - turn finished, session ended/failed.
  * Posting rules mirror CollabService: needs-input and turn-finished only while the app is not
  * active; session-ended always, but quietly (notification list only) while the app is active.
+ * Each kind can be turned off in Settings › Notifications (checked when posting).
  * Nothing here logs link or request contents.
  */
 enum AppNotifications {
@@ -112,6 +113,7 @@ enum AppNotifications {
     }
 
     static func postNeedsInput(roomId: String, sessionTitle: String, request: PendingRequest) {
+        guard AppSettings.approvalsNotificationsEnabled else { return }
         let lines = request.title.components(separatedBy: "\n")
         let rest = lines.dropFirst().joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         let title: String
@@ -145,6 +147,7 @@ enum AppNotifications {
     }
 
     static func postTurnFinished(title: String) {
+        guard AppSettings.turnFinishedNotificationsEnabled else { return }
         let content = UNMutableNotificationContent()
         content.title = AppStrings.notifTurnFinished(title)
         content.sound = .default
@@ -153,6 +156,7 @@ enum AppNotifications {
     }
 
     static func postSessionEnded(reason: String, sessionTitle: String, silent: Bool) {
+        guard AppSettings.sessionEndedNotificationsEnabled else { return }
         let content = UNMutableNotificationContent()
         content.title = AppStrings.notifSessionEnded(reason)
         content.body = sessionTitle

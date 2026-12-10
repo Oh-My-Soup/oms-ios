@@ -83,8 +83,8 @@ struct PendingPanel: View {
         .padding(.horizontal, 10)
         .animation(.smooth, value: request)
         .animation(.smooth, value: waiting)
-        .sensoryFeedback(.success, trigger: approveTick)
-        .sensoryFeedback(.warning, trigger: denyTick)
+        .appHaptic(.success, trigger: approveTick)
+        .appHaptic(.warning, trigger: denyTick)
         .onChange(of: request.reqId) { confirmCancel = false }
         .alert("Cancel this question?", isPresented: $confirmCancel) {
             Button("Cancel and abort", role: .destructive) {
