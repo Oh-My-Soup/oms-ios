@@ -214,44 +214,57 @@ private struct ApprovalBody: View {
         Text("Allow \(Text(tool).monospaced().fontWeight(.semibold))?")
             .font(.title3)
         if !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            ScrollableMonoBox(text: detail, maxHeight: 220)
+            // Wrapped, not side-scrolling: commands must be readable before approving them.
+            ScrollView {
+                Text(cleanTerminalText(detail))
+                    .font(Oms.monoSmall)
+                    .lineSpacing(2)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: 180)
+            .fixedSize(horizontal: false, vertical: true)
+            .background(.fill.tertiary, in: .rect(cornerRadius: 12))
         }
-        VStack(spacing: 8) {
-            ForEach(Array(request.options.enumerated()), id: \.offset) { _, option in
-                approvalButton(option.label)
+        let approve = request.approveOnceLabel
+        let deny = request.denyLabel
+        let others = request.options.map(\.label).filter { $0 != approve && $0 != deny }
+        HStack(spacing: 8) {
+            if let deny {
+                Button(role: .destructive) { onPick(deny) } label: {
+                    Label(deny, systemImage: "xmark")
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+                .tint(.red)
+            }
+            if let approve {
+                Button { onPick(approve) } label: {
+                    Label(approve, systemImage: "checkmark")
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent)
             }
         }
-    }
-
-    @ViewBuilder
-    private func approvalButton(_ label: String) -> some View {
-        if label == request.approveOnceLabel {
-            Button { onPick(label) } label: {
-                Label(label, systemImage: "checkmark")
-                    .lineLimit(2)
-                    .frame(maxWidth: .infinity, minHeight: 22)
+        .buttonBorderShape(.capsule)
+        .controlSize(.regular)
+        .disabled(!enabled)
+        if !others.isEmpty {
+            HStack(spacing: 16) {
+                ForEach(others, id: \.self) { label in
+                    Button(label) { onPick(label) }
+                        .font(.footnote.weight(.medium))
+                        .lineLimit(1)
+                        .buttonStyle(.borderless)
+                }
             }
-            .buttonStyle(.glassProminent)
-            .controlSize(.regular)
-            .disabled(!enabled)
-        } else if label == request.denyLabel {
-            Button(role: .destructive) { onPick(label) } label: {
-                Label(label, systemImage: "xmark")
-                    .lineLimit(2)
-                    .frame(maxWidth: .infinity, minHeight: 22)
-            }
-            .buttonStyle(.glass)
-            .tint(.red)
-            .controlSize(.regular)
-            .disabled(!enabled)
-        } else {
-            Button { onPick(label) } label: {
-                Text(label)
-                    .lineLimit(2)
-                    .frame(maxWidth: .infinity, minHeight: 22)
-            }
-            .buttonStyle(.glass)
-            .controlSize(.regular)
+            .frame(maxWidth: .infinity)
             .disabled(!enabled)
         }
     }

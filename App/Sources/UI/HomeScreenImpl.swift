@@ -53,7 +53,7 @@ struct HomeScreenImpl: View {
             .listStyle(.insetGrouped)
             .navigationTitle("oms remote")
             .toolbar { toolbarContent }
-            .safeAreaInset(edge: .bottom) { actionBar }
+            .safeAreaBar(edge: .bottom) { actionBar }
             .sheet(isPresented: $pasteOpen) {
                 PasteLinkSheet(
                     link: $pasteLink,
