@@ -2,11 +2,10 @@ import OmsProtocol
 import SwiftUI
 
 /*
- * Tool call card (port of ToolCard.kt) plus small shared pieces other screens use:
- * ToolStatusIndicator, SectionLabel, ImagesLabel, MonoBlock, ScrollableMonoBox.
- *
- * Content, not chrome: compact rows on a subtle filled rounded rect (grouped per assistant message
- * by `ToolGroup`), no borders except a red hairline on errors.
+ * Tool activity in the Minimal glass design: consecutive tool calls collapse into one quiet
+ * "steps" card. The header shows the running step (with a pulsing dot) or "N steps"; expanded,
+ * one mono row per tool (status glyph, tool name, argument, meta). Tapping a row opens its output
+ * (diff lines colored). write / edit / bash rows open by default.
  */
 
 private let collapsedLines = 12
@@ -15,243 +14,323 @@ private let collapsedLineChars = 400
 private let expandedLineChars = 4_000
 private let expandedMaxChars = 80_000
 
-/// Corner radius of tool rows and tool groups.
-private let toolRadius: CGFloat = 12
-
-/// Collapsible compact row for one tool call (inside assistant messages and as standalone tool rows).
-/// Standalone it draws its own rounded fill; inside a `ToolGroup` the group draws it.
-struct ToolCard: View, Equatable {
-    let call: ToolCallView
-    let standalone: Bool
+/// One card for a run of consecutive tool calls.
+struct StepsGroup: View, Equatable {
+    let calls: [ToolCallView]
+    let expandAll: Bool
 
     @State private var expanded: Bool
 
-    /// `initiallyExpanded` comes from Settings › Expand Tool Output; the user can still toggle each card.
-    init(call: ToolCallView, initiallyExpanded: Bool = false, standalone: Bool = true) {
-        self.call = call
-        self.standalone = standalone
-        _expanded = State(initialValue: initiallyExpanded)
+    init(calls: [ToolCallView], expandAll: Bool = false) {
+        self.calls = calls
+        self.expandAll = expandAll
+        _expanded = State(initialValue: expandAll)
     }
 
-    static func == (lhs: ToolCard, rhs: ToolCard) -> Bool {
-        lhs.standalone == rhs.standalone && lhs.call == rhs.call
+    static func == (lhs: StepsGroup, rhs: StepsGroup) -> Bool {
+        lhs.expandAll == rhs.expandAll && lhs.calls == rhs.calls
     }
+
+    private var running: ToolCallView? { calls.last { $0.status == .running } }
+    private var failed: Int { calls.filter { $0.status == .error }.count }
 
     var body: some View {
-        if standalone {
-            content
-                .background(.fill.quaternary, in: .rect(cornerRadius: toolRadius, style: .continuous))
-                .overlay {
-                    if call.status == .error {
-                        RoundedRectangle(cornerRadius: toolRadius, style: .continuous)
-                            .strokeBorder(Color.red.opacity(0.45), lineWidth: 0.5)
-                    }
-                }
-                .clipShape(.rect(cornerRadius: toolRadius, style: .continuous))
-        } else {
-            content
-        }
-    }
-
-    private var content: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
             if expanded {
-                ToolDetails(call: call)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(calls, id: \.toolCallId) { call in
+                        StepRow(call: call, initiallyOpen: expandAll || opensByDefault(call))
+                            .equatable()
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 10)
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
+        .background(Mini.ink(0.05), in: .rect(cornerRadius: 20, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(Mini.ink(0.08), lineWidth: 1)
+        }
+        .clipShape(.rect(cornerRadius: 20, style: .continuous))
     }
 
     private var header: some View {
         Button {
             withAnimation(.snappy(duration: 0.25)) { expanded.toggle() }
         } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: toolIcon(call.name))
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(call.status == .error ? AnyShapeStyle(Color.red) : AnyShapeStyle(.secondary))
-                    .symbolEffect(.pulse, options: .repeating, isActive: call.status == .running)
-                    .frame(width: 18)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(call.name)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                            .layoutPriority(1)
-                        let summary = firstLine(call.summary).trimmingCharacters(in: .whitespaces)
-                        if !summary.isEmpty {
-                            Text(summary)
-                                .font(Oms.monoSmall)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(looksLikePath(summary) ? .middle : .tail)
-                        }
-                    }
-                    if let intent = call.intent, !intent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Text(intent)
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                    }
+            HStack(spacing: 8) {
+                if let running {
+                    PulseDot(size: 7)
+                    Text(stepTitle(running))
+                        .font(Mini.font(14, .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                } else {
+                    Text(calls.count == 1 ? stepTitle(calls[0]) : "\(calls.count) steps")
+                        .font(Mini.font(14, .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                ToolStatusIndicator(status: call.status, size: 12)
+                if failed > 0 {
+                    Text("\u{00B7} \(failed) failed")
+                        .font(Mini.font(13, .medium))
+                        .foregroundStyle(Mini.diffDel)
+                }
+                Spacer(minLength: 6)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Mini.ink(0.45))
+                    .rotationEffect(.degrees(expanded ? 180 : 0))
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .frame(minHeight: 36)
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityHint(expanded ? "Collapse tool call" : "Expand tool call")
+        .accessibilityHint(expanded ? "Collapse steps" : "Expand steps")
     }
 
-    private func firstLine(_ text: String) -> String {
-        text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
-    }
-
-    /// Paths keep their file name visible (middle truncation); commands keep their start.
-    private func looksLikePath(_ text: String) -> Bool {
-        text.contains("/") && !text.contains(" ")
+    private func opensByDefault(_ call: ToolCallView) -> Bool {
+        let n = call.name.lowercased()
+        return n.contains("write") || n.contains("edit") || n.contains("patch") || n == "bash"
     }
 }
 
-/// Consecutive tool calls of one assistant message in one rounded container with hairline
-/// dividers between rows (like an inset grouped list section).
-struct ToolGroup: View, Equatable {
-    let calls: [ToolCallView]
-    let initiallyExpanded: Bool
-
-    init(calls: [ToolCallView], initiallyExpanded: Bool = false) {
-        self.calls = calls
-        self.initiallyExpanded = initiallyExpanded
-    }
-
-    static func == (lhs: ToolGroup, rhs: ToolGroup) -> Bool {
-        lhs.initiallyExpanded == rhs.initiallyExpanded && lhs.calls == rhs.calls
-    }
-
-    var body: some View {
-        let failed = calls.contains { $0.status == .error }
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(calls.enumerated()), id: \.element.toolCallId) { index, call in
-                if index > 0 {
-                    Divider().padding(.leading, 36)
-                }
-                ToolCard(call: call, initiallyExpanded: initiallyExpanded, standalone: false)
-                    .equatable()
-                    .id(call.toolCallId)
-            }
-        }
-        .background(.fill.quaternary, in: .rect(cornerRadius: toolRadius, style: .continuous))
-        .overlay {
-            if failed {
-                RoundedRectangle(cornerRadius: toolRadius, style: .continuous)
-                    .strokeBorder(Color.red.opacity(0.35), lineWidth: 0.5)
-            }
-        }
-        .clipShape(.rect(cornerRadius: toolRadius, style: .continuous))
-    }
+/// "Read src/routes/bookings.ts": the tool name capitalized plus its argument summary.
+func stepTitle(_ call: ToolCallView) -> String {
+    let name = call.name.replacingOccurrences(of: "_", with: " ")
+    let cap = name.prefix(1).uppercased() + name.dropFirst()
+    let arg = firstLine(call.summary).trimmingCharacters(in: .whitespaces)
+    return arg.isEmpty ? cap : "\(cap) \(arg)"
 }
 
-struct ToolStatusIndicator: View {
-    let status: ToolStatus
-    var size: CGFloat = 18
-
-    init(status: ToolStatus, size: CGFloat = 18) {
-        self.status = status
-        self.size = size
-    }
-
-    var body: some View {
-        switch status {
-        case .running:
-            ProgressView()
-                .controlSize(.mini)
-                .frame(width: max(size, 14), height: max(size, 14))
-                .accessibilityLabel("Running")
-        case .done:
-            Image(systemName: "checkmark")
-                .font(.system(size: size * 0.9, weight: .bold))
-                .foregroundStyle(Oms.Status.live)
-                .frame(width: size, height: size)
-                .accessibilityLabel("Done")
-        case .error:
-            Image(systemName: "xmark.circle.fill")
-                .resizable()
-                .scaledToFit()
-                .frame(width: size, height: size)
-                .foregroundStyle(.red)
-                .accessibilityLabel("Failed")
-        case .unknown:
-            EmptyView()
-        }
-    }
+private func firstLine(_ text: String) -> String {
+    text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
 }
 
-private struct ToolDetails: View {
+private func isDiffTool(_ name: String) -> Bool {
+    let n = name.lowercased()
+    return n.contains("edit") || n.contains("write") || n.contains("patch") || n.contains("diff")
+}
+
+/// Short trailing fact for a step: `+24 -3`, `0 hits`, `11 pass`, `failed`.
+func stepMeta(_ call: ToolCallView) -> String? {
+    if call.status == .error { return "failed" }
+    guard let output = call.output, call.status == .done else { return nil }
+    let lines = output.split(separator: "\n", omittingEmptySubsequences: true)
+    let n = call.name.lowercased()
+    if isDiffTool(n) {
+        let adds = lines.filter { $0.hasPrefix("+") && !$0.hasPrefix("+++") }.count
+        let dels = lines.filter { $0.hasPrefix("-") && !$0.hasPrefix("---") }.count
+        if adds == 0 && dels == 0 { return nil }
+        return [adds > 0 ? "+\(adds)" : nil, dels > 0 ? "-\(dels)" : nil].compactMap { $0 }.joined(separator: " ")
+    }
+    if n.contains("grep") || n.contains("search") || n.contains("find") || n.contains("glob") {
+        let hits = lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.count
+        return hits == 1 ? "1 hit" : "\(hits) hits"
+    }
+    if let match = output.range(of: #"(\d+) pass"#, options: .regularExpression) {
+        return String(output[match])
+    }
+    return nil
+}
+
+private struct StepRow: View, Equatable {
     let call: ToolCallView
+    @State private var open: Bool
+
+    init(call: ToolCallView, initiallyOpen: Bool) {
+        self.call = call
+        _open = State(initialValue: initiallyOpen)
+    }
+
+    static func == (lhs: StepRow, rhs: StepRow) -> Bool { lhs.call == rhs.call }
+
+    private var hasDetail: Bool {
+        call.resultMissing || call.output != nil || call.imageCount > 0 || !trivialArgs
+    }
+
+    private var trivialArgs: Bool {
+        let args = call.argsJson.trimmingCharacters(in: .whitespacesAndNewlines)
+        return args.isEmpty || args == "{}"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Divider()
-            let args = call.argsJson.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !args.isEmpty && args != "{}" {
-                SectionLabel("Arguments")
-                MonoBlock(text: args)
+            Button {
+                guard hasDetail else { return }
+                withAnimation(.snappy(duration: 0.22)) { open.toggle() }
+            } label: {
+                HStack(spacing: 8) {
+                    glyph.frame(width: 12)
+                    Text(call.name)
+                        .font(Mini.mono(12))
+                        .foregroundStyle(Mini.ink(0.6))
+                        .lineLimit(1)
+                        .frame(minWidth: 40, alignment: .leading)
+                        .fixedSize()
+                    let arg = firstLine(call.summary).trimmingCharacters(in: .whitespaces)
+                    Text(arg)
+                        .font(Mini.mono(12))
+                        .foregroundStyle(Mini.ink(0.85))
+                        .lineLimit(1)
+                        .truncationMode(arg.contains("/") && !arg.contains(" ") ? .middle : .tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if let meta = stepMeta(call) {
+                        Text(meta)
+                            .font(Mini.mono(12, .medium))
+                            .foregroundStyle(call.status == .error ? Mini.diffDel : Color.primary)
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                }
+                .padding(.vertical, 4)
+                .contentShape(.rect)
             }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .combine)
+            .accessibilityHint(hasDetail ? (open ? "Hide output" : "Show output") : "")
+
+            if open && hasDetail {
+                detail
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var glyph: some View {
+        switch call.status {
+        case .running:
+            PulseDot(size: 7)
+                .accessibilityLabel("Running")
+        case .done:
+            Image(systemName: "checkmark")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(Mini.ink(0.6))
+                .accessibilityLabel("Done")
+        case .error:
+            Image(systemName: "xmark")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(Mini.diffDel)
+                .accessibilityLabel("Failed")
+        case .unknown:
+            Image(systemName: "minus")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(Mini.ink(0.35))
+        }
+    }
+
+    @ViewBuilder
+    private var detail: some View {
+        VStack(alignment: .leading, spacing: 6) {
             if call.resultMissing {
                 Text("Result not on this page")
-                    .font(.caption)
+                    .font(Mini.font(12))
                     .italic()
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Mini.ink(0.5))
             } else if let output = call.output {
-                SectionLabel(outputLabel)
                 if output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Text("(no output)")
-                        .font(Oms.monoSmall)
-                        .foregroundStyle(.secondary)
+                        .font(Mini.mono(11))
+                        .foregroundStyle(Mini.ink(0.5))
                 } else {
-                    MonoBlock(text: output, isError: call.status == .error)
+                    StepOutput(text: output, diff: isDiffTool(call.name), isError: call.status == .error)
+                        .equatable()
                 }
             } else if call.status == .running {
-                Text("Waiting for output…")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text("Waiting for output\u{2026}")
+                    .font(Mini.font(12))
+                    .foregroundStyle(Mini.ink(0.5))
+            } else if !trivialArgs {
+                StepOutput(text: call.argsJson, diff: false, isError: false)
+                    .equatable()
             }
             if call.imageCount > 0 {
                 ImagesLabel(count: call.imageCount)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Mini.ink(0.5))
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.bottom, 10)
-    }
-
-    private var outputLabel: String {
-        switch call.status {
-        case .error: return "Error"
-        case .running: return "Output (live)"
-        default: return "Output"
-        }
+        .padding(.leading, 20)
     }
 }
 
-struct SectionLabel: View {
+/// Mono output block (black 35%, radius 12). Diff `+`/`-` lines are colored; long output shows
+/// its first lines with a "Show more" toggle and scrolls sideways (no soft wrap).
+struct StepOutput: View, Equatable {
     let text: String
+    let diff: Bool
+    let isError: Bool
 
-    init(_ text: String) {
+    @State private var showAll = false
+
+    init(text: String, diff: Bool, isError: Bool) {
         self.text = text
+        self.diff = diff
+        self.isError = isError
+    }
+
+    static func == (lhs: StepOutput, rhs: StepOutput) -> Bool {
+        lhs.text == rhs.text && lhs.diff == rhs.diff && lhs.isError == rhs.isError
     }
 
     var body: some View {
-        Text(text.uppercased())
-            .font(.caption2.weight(.semibold))
-            .tracking(0.4)
-            .foregroundStyle(.secondary)
+        let cleaned = cleanTerminalText(trimEnd(text))
+        let collapsed = clipText(cleaned, maxLines: collapsedLines, maxLineChars: collapsedLineChars, maxChars: Int.max)
+        let shown = showAll
+            ? clipText(cleaned, maxLines: expandedLines, maxLineChars: expandedLineChars, maxChars: expandedMaxChars)
+            : collapsed
+        VStack(alignment: .leading, spacing: 4) {
+            ScrollView(.horizontal) {
+                Text(styled(shown.text))
+                    .font(Mini.mono(11))
+                    .lineSpacing(4)
+                    .fixedSize(horizontal: true, vertical: true)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+            }
+            .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            if collapsed.truncated {
+                Button {
+                    withAnimation(.snappy(duration: 0.25)) { showAll.toggle() }
+                } label: {
+                    Text(showAll ? "Show less" : (collapsed.hiddenLines > 0 ? "Show \(pluralize(collapsed.hiddenLines, "more line"))" : "Show more"))
+                        .font(Mini.font(12, .semibold))
+                        .foregroundStyle(Mini.ink(0.7))
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Mini.codeFill, in: .rect(cornerRadius: 12, style: .continuous))
+    }
+
+    private func styled(_ text: String) -> AttributedString {
+        var out = AttributedString()
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        for (index, line) in lines.enumerated() {
+            var piece = AttributedString(String(line) + (index < lines.count - 1 ? "\n" : ""))
+            piece.foregroundColor = color(for: line)
+            out.append(piece)
+        }
+        return out
+    }
+
+    private func color(for line: Substring) -> Color {
+        if isError { return Mini.diffDel }
+        if diff {
+            if line.hasPrefix("+") && !line.hasPrefix("+++") { return Mini.diffAdd }
+            if line.hasPrefix("-") && !line.hasPrefix("---") { return Mini.diffDel }
+        }
+        return Mini.ink(0.85)
     }
 }
 
@@ -264,107 +343,8 @@ struct ImagesLabel: View {
 
     var body: some View {
         Label(pluralize(count, "image"), systemImage: "photo")
-            .font(.caption.weight(.medium))
+            .font(Mini.font(12, .medium))
             .labelStyle(.titleAndIcon)
-    }
-}
-
-/// Monospace block that scrolls horizontally (no soft wrap). Shows the first lines with a
-/// "Show more" toggle; very large text is clipped.
-struct MonoBlock: View, Equatable {
-    let text: String
-    var isError: Bool = false
-
-    @State private var showAll = false
-
-    init(text: String, isError: Bool = false) {
-        self.text = text
-        self.isError = isError
-    }
-
-    static func == (lhs: MonoBlock, rhs: MonoBlock) -> Bool {
-        lhs.isError == rhs.isError && lhs.text == rhs.text
-    }
-
-    var body: some View {
-        let cleaned = cleanTerminalText(trimEnd(text))
-        let collapsed = clipText(cleaned, maxLines: collapsedLines, maxLineChars: collapsedLineChars, maxChars: Int.max)
-        let shown = showAll
-            ? clipText(cleaned, maxLines: expandedLines, maxLineChars: expandedLineChars, maxChars: expandedMaxChars)
-            : collapsed
-        VStack(alignment: .leading, spacing: 4) {
-            ScrollView(.horizontal) {
-                Text(shown.text)
-                    .font(Oms.monoSmall)
-                    .lineSpacing(Oms.monoLineSpacing)
-                    .foregroundStyle(isError ? AnyShapeStyle(Color.red) : AnyShapeStyle(.primary))
-                    .fixedSize(horizontal: true, vertical: true)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-            }
-            .scrollIndicators(.hidden)
-            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-            if showAll && shown.hiddenLines > 0 {
-                Text("… \(pluralize(shown.hiddenLines, "more line")) not shown")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 10)
-            }
-            if collapsed.truncated {
-                Button {
-                    withAnimation(.snappy(duration: 0.25)) { showAll.toggle() }
-                } label: {
-                    Text(toggleLabel(collapsed))
-                        .font(.caption.weight(.semibold))
-                }
-                .buttonStyle(.borderless)
-                .padding(.horizontal, 10)
-                .padding(.bottom, 8)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.fill.tertiary, in: .rect(cornerRadius: 8))
-    }
-
-    private func toggleLabel(_ collapsed: ClippedText) -> String {
-        if showAll { return "Show less" }
-        if collapsed.hiddenLines > 0 { return "Show more (\(pluralize(collapsed.hiddenLines, "line")))" }
-        return "Show more"
-    }
-}
-
-/// Monospace box with its own vertical and horizontal scroll, capped at `maxHeight` (approval bodies).
-struct ScrollableMonoBox: View, Equatable {
-    let text: String
-    let maxHeight: CGFloat
-
-    init(text: String, maxHeight: CGFloat) {
-        self.text = text
-        self.maxHeight = maxHeight
-    }
-
-    var body: some View {
-        let cleaned = clipText(
-            cleanTerminalText(text), maxLines: expandedLines, maxLineChars: expandedLineChars, maxChars: expandedMaxChars
-        ).text
-        let label = Text(cleaned)
-            .font(Oms.mono)
-            .lineSpacing(Oms.monoLineSpacing)
-            .foregroundStyle(.primary)
-            .fixedSize(horizontal: true, vertical: true)
-            .textSelection(.enabled)
-            .padding(12)
-        // Hug short text; scroll both ways once it is taller than maxHeight.
-        ViewThatFits(in: .vertical) {
-            ScrollView(.horizontal) { label }
-                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-            ScrollView([.vertical, .horizontal]) { label }
-                .scrollBounceBehavior(.basedOnSize)
-        }
-        .frame(maxWidth: .infinity, maxHeight: maxHeight, alignment: .topLeading)
-        .background(.fill.tertiary, in: .rect(cornerRadius: 12))
-        .clipShape(.rect(cornerRadius: 12))
     }
 }
 

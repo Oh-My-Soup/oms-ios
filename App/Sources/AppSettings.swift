@@ -121,6 +121,16 @@ enum LaunchSwitches {
     static let openDemo = UserDefaults.standard.bool(forKey: "OmsOpenDemo")
     private static var openSettingsPending = UserDefaults.standard.bool(forKey: "OmsOpenSettings")
 
+    /// `-OmsDemoSheet models|agents|commands|question`: the demo opens that sheet (CI screenshots).
+    static let demoSheet = UserDefaults.standard.string(forKey: "OmsDemoSheet")
+    private static var demoSheetPending = demoSheet
+
+    /// The demo sheet to open, once.
+    static func consumeDemoSheet() -> String? {
+        defer { demoSheetPending = nil }
+        return demoSheetPending
+    }
+
     /// True once (the first time it is asked) when the app was launched with `-OmsOpenSettings YES`.
     static func consumeOpenSettings() -> Bool {
         defer { openSettingsPending = false }

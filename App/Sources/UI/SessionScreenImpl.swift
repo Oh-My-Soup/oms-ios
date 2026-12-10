@@ -2,11 +2,11 @@ import OmsProtocol
 import SwiftUI
 
 /*
- * The live session screen (port of SessionScreenImpl.kt), in the iOS 26 visual language:
- * a NavigationStack toolbar (system glass) with title + status subtitle, the transcript scrolling
- * under the bars, and a floating Liquid Glass bottom bar that is the composer, the pending-request
- * panel or the view-only footer. Connection problems show as a glass banner under the toolbar,
- * toasts as a glass capsule above the bottom bar.
+ * The live session screen in the Minimal glass design (2c): a near-black canvas with soft glows,
+ * the transcript scrolling under a floating glass top bar (back · title capsule → model sheet ·
+ * subagents · more) and a floating bottom stack (approval capsule, chips, composer pill).
+ * Questions open a bottom sheet over a scrim; free-text answers use the composer's answer mode.
+ * Toasts are a glass capsule under the top bar.
  */
 
 /// Bare commands that open the model/thinking picker on the computer; the app opens its own sheet instead.
@@ -31,6 +31,12 @@ private struct CompletionKey: Equatable {
     var isCommand: Bool
 }
 
+/// A toast raised by the app itself ("Steering the current turn", "Model → Opus").
+private struct LocalToast: Equatable {
+    let id = UUID()
+    let text: String
+}
+
 struct SessionScreenImpl: View {
     let state: SessionUiState
     let actions: RemoteActions
@@ -42,14 +48,17 @@ struct SessionScreenImpl: View {
     /// The prompt whose "Rewind to here" waits for confirmation.
     @State private var confirmRewind: UserItem?
     @State private var draft = ""
-    /// reqId of the request the user chose to put aside to type a message instead.
+    /// reqId of the question the user put aside to type a message instead.
     @State private var composeForReq: Int64?
     /// A just-answered ask step, shown disabled until the host's follow-up request arrives.
     @State private var answered: PendingRequest?
     @State private var answeredUntil: Int64 = 0
-    /// The toast on screen (the newest one; older ones are dropped).
+    /// The server toast on screen (the newest one; older ones are dropped).
     @State private var shownToast: Toast?
-    @State private var contentHeight: CGFloat = 0
+    @State private var localToast: LocalToast?
+    /// Subagent the composer messages instead of the main agent.
+    @State private var target: AgentInfo?
+    @State private var focusRequest = 0
 
     init(
         state: SessionUiState,
@@ -74,11 +83,40 @@ struct SessionScreenImpl: View {
     private var isStreaming: Bool { header?.isStreaming == true }
     private var controls: HostControls { state.controls }
     private var isCommandDraft: Bool {
-        controls.commands && draft.drop(while: { $0.isWhitespace }).hasPrefix("/")
+        target == nil && answerRequest == nil && controls.commands && draft.drop(while: { $0.isWhitespace }).hasPrefix("/")
+    }
+
+    private var firstRequest: PendingRequest? { state.readOnly ? nil : state.pending.first }
+
+    /// An editor request: the composer answers it ("Answering oms").
+    private var answerRequest: PendingRequest? {
+        guard let first = firstRequest, first.kind == .editor else { return nil }
+        return first
+    }
+
+    private var approvalRequest: PendingRequest? {
+        guard let first = firstRequest, first.isApproval else { return nil }
+        return first
+    }
+
+    /// The question the sheet shows: the first pending select, or the just-answered ghost.
+    private var questionRequest: (request: PendingRequest, waiting: Bool)? {
+        if let first = firstRequest {
+            guard first.isQuestion, composeForReq != first.reqId else { return nil }
+            return (first, false)
+        }
+        if let answered, !state.readOnly { return (answered, true) }
+        return nil
+    }
+
+    /// The question the user put aside ("Question waiting" chip).
+    private var setAsideQuestion: PendingRequest? {
+        guard let first = firstRequest, first.isQuestion, composeForReq == first.reqId else { return nil }
+        return first
     }
 
     private var suggestions: [SlashSuggestion] {
-        guard controls.commands else { return [] }
+        guard controls.commands, isCommandDraft else { return [] }
         let hostCompletions = state.completions.flatMap { $0.text == draft ? $0.items : nil } ?? []
         if !hostCompletions.isEmpty { return argumentSuggestions(draft: draft, items: hostCompletions) }
         if let commands = state.commands { return slashSuggestions(draft: draft, commands: commands) }
@@ -91,14 +129,46 @@ struct SessionScreenImpl: View {
         return true
     }
 
-    private var runningSubagents: Int {
-        state.agents.filter { $0.kind == "sub" && $0.status == "running" }.count
+    private var subagents: [AgentInfo] { state.agents.filter { $0.kind != "main" } }
+    private var runningSubagents: Int { subagents.filter { $0.status == "running" }.count }
+
+    private var placeholder: String {
+        switch phase {
+        case .connecting: return "Connecting\u{2026}"
+        case .reconnecting: return "Reconnecting\u{2026}"
+        case .ended, .failed: return "Disconnected"
+        case .live:
+            if answerRequest != nil { return "Type your answer\u{2026}" }
+            if let target { return "Message @\(target.displayName)\u{2026}" }
+            return isStreaming ? "Steer the agent\u{2026}" : "Ask oms\u{2026}"
+        }
+    }
+
+    private var chips: [ComposerChip] {
+        var out: [ComposerChip] = []
+        if setAsideQuestion != nil {
+            out.append(ComposerChip(id: "question", title: "Question waiting", emphasized: true))
+        }
+        if answerRequest != nil {
+            out.append(ComposerChip(id: "answer", title: "Answering oms", hasClear: true))
+        }
+        if let target {
+            out.append(ComposerChip(id: "target", title: "@\(target.displayName)", hasClear: true))
+        }
+        if approvalRequest != nil && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && target == nil {
+            out.append(ComposerChip(id: "denies", title: "Sending denies the approval"))
+        }
+        if let queued = header?.queuedCount, queued > 0 {
+            out.append(ComposerChip(id: "queued", title: "queued \u{00D7}\(queued)"))
+        }
+        return out
     }
 
     // MARK: Body
 
     var body: some View {
-        NavigationStack {
+        ZStack {
+            MiniBackground()
             Transcript(
                 items: state.items,
                 hasOlder: state.hasOlder,
@@ -109,24 +179,31 @@ struct SessionScreenImpl: View {
                 onLoadOlder: { actions.loadOlder() },
                 onRewind: writable && controls.rewind ? { confirmRewind = $0 } : nil
             )
-            .overlay(alignment: .bottom) { toastOverlay }
-            .safeAreaBar(edge: .top) {
-                if phase != .live {
-                    ConnectionBanner(
-                        connection: state.connection,
-                        onRetry: { actions.reconnectNow() },
-                        onRescan: onRescan
-                    )
-                }
-            }
-            .safeAreaBar(edge: .bottom) { bottomBar }
-            .navigationBarTitleDisplayMode(.inline)
-            .navigationBarBackButtonHidden(true)
-            .toolbar { toolbarContent }
+            .safeAreaBar(edge: .top) { topStack }
+            .safeAreaBar(edge: .bottom) { bottomStack }
+            .overlay(alignment: .top) { toastOverlay }
         }
-        // Measured on the whole screen, which its bars cannot resize (no layout feedback loop).
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+        .overlay {
+            if let question = questionRequest {
+                QuestionOverlay(
+                    request: question.request,
+                    total: max(state.pending.count, 1),
+                    enabled: live,
+                    waiting: question.waiting,
+                    onRespond: respond,
+                    onWriteInstead: {
+                        composeForReq = state.pending.first?.reqId
+                        focusRequest += 1
+                    },
+                    onToast: { showLocalToast($0) }
+                )
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
+        .animation(.smooth(duration: 0.3), value: questionRequest?.request.reqId)
+        .animation(.smooth(duration: 0.3), value: approvalRequest?.reqId)
         .animation(.smooth(duration: 0.3), value: phase)
+        .tint(Color.primary)
         .appHaptic(trigger: phase) { _, newPhase in newPhase.isTerminal ? .error : nil }
         .appHaptic(trigger: shownToast?.id) { _, newId in
             guard newId != nil, let level = shownToast?.level else { return nil }
@@ -146,11 +223,27 @@ struct SessionScreenImpl: View {
             }
             actions.complete(draft)
         }
+        // Typing "/" into an empty composer opens the command sheet.
+        .onChange(of: draft) { old, new in
+            if old.isEmpty && new == "/" && controls.commands && writable && target == nil && answerRequest == nil {
+                draft = ""
+                sheet = .commands
+            }
+        }
         // A finished rewind hands back the prompt it went past, to edit and send again.
         .onChange(of: state.rewoundPrompt?.id, initial: true) { _, _ in
             guard let rewound = state.rewoundPrompt else { return }
             draft = rewound.text
             actions.consumeRewoundPrompt(id: rewound.id)
+        }
+        // Answer mode puts the cursor in the composer.
+        .onChange(of: answerRequest?.reqId) { _, id in
+            if id != nil, let prefill = answerRequest?.prefill, draft.isEmpty { draft = prefill }
+            if id != nil { focusRequest += 1 }
+        }
+        // A subagent that went away can't be messaged.
+        .onChange(of: state.agents) { _, agents in
+            if let target, !agents.contains(where: { $0.id == target.id }) { self.target = nil }
         }
         // Drop the optimistic "answered" ghost once its hold time is over.
         .task(id: answeredUntil) {
@@ -168,6 +261,22 @@ struct SessionScreenImpl: View {
         .task(id: state.toasts.last?.id) {
             await runToast(state.toasts)
         }
+        .task(id: localToast?.id) {
+            guard let current = localToast else { return }
+            try? await Task.sleep(for: .milliseconds(1_900))
+            guard !Task.isCancelled else { return }
+            if localToast?.id == current.id {
+                withAnimation(.snappy) { localToast = nil }
+            }
+        }
+        .onAppear {
+            switch LaunchSwitches.consumeDemoSheet() {
+            case "models": sheet = .models
+            case "agents": sheet = .agents
+            case "commands": sheet = .commands
+            default: break
+            }
+        }
         .sheet(item: $sheet) { which in
             sheetContent(which)
         }
@@ -182,6 +291,7 @@ struct SessionScreenImpl: View {
                 Button("Rewind") {
                     confirmRewind = nil
                     actions.rewind(entryId: prompt.key)
+                    showLocalToast("Rewound last prompt")
                 }
                 Button("Cancel", role: .cancel) { confirmRewind = nil }
             }
@@ -190,62 +300,152 @@ struct SessionScreenImpl: View {
         }
     }
 
-    // MARK: Bottom bar
+    // MARK: Top
 
-    @ViewBuilder
-    private var bottomBar: some View {
-        let firstRequest = state.pending.first
-        let ghost = firstRequest == nil ? answered : nil
-        let panelRequest = firstRequest ?? ghost
-        let composing = firstRequest != nil && composeForReq == firstRequest?.reqId
-        Group {
-            if state.readOnly {
-                ReadOnlyFooter()
-            } else if let panelRequest, !composing {
-                PendingPanel(
-                    request: panelRequest,
-                    total: max(state.pending.count, 1),
-                    enabled: live,
-                    waiting: ghost != nil,
-                    isStreaming: isStreaming,
-                    onRespond: respond,
-                    onStop: { actions.abort() },
-                    onWriteInstead: { composeForReq = state.pending.first?.reqId }
+    private var topStack: some View {
+        VStack(spacing: 8) {
+            TopBar(
+                title: displayTitle,
+                status: statusLine,
+                dot: dotStyle,
+                subagents: subagents.isEmpty ? nil : runningSubagents,
+                canOpenModels: writable && header != nil,
+                onBack: onBack,
+                onModels: { sheet = .models },
+                onAgents: { sheet = .agents },
+                menu: { moreMenuItems }
+            )
+            if phase != .live {
+                ConnectionBanner(
+                    connection: state.connection,
+                    onRetry: { actions.reconnectNow() },
+                    onRescan: onRescan
                 )
-                .frame(maxHeight: contentHeight > 0 ? contentHeight * 0.62 : nil)
-                .padding(.bottom, 8)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            } else {
-                composer(firstRequest: firstRequest)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .animation(.smooth(duration: 0.3), value: bottomMode(panelRequest: panelRequest, composing: composing))
+        .padding(.bottom, 6)
     }
 
-    private func bottomMode(panelRequest: PendingRequest?, composing: Bool) -> Int {
-        if state.readOnly { return 0 }
-        if panelRequest != nil && !composing { return 1 }
-        return 2
+    @ViewBuilder
+    private var moreMenuItems: some View {
+        if writable {
+            Button("Model & thinking", systemImage: "cpu") { sheet = .models }
+        }
+        if writable && controls.commands {
+            Button("Commands", systemImage: "slash.circle") { sheet = .commands }
+        }
+        Button(
+            subagents.isEmpty ? "Subagents" : "Subagents (\(subagents.count))",
+            systemImage: "circle.circle"
+        ) { sheet = .agents }
+        Button("Settings", systemImage: "gearshape") { sheet = .settings }
+        Divider()
+        Button("Disconnect", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive, action: onDisconnect)
     }
 
-    private func composer(firstRequest: PendingRequest?) -> some View {
+    /// The title without glyphs iOS cannot draw (terminal icon-font / private-use characters show as
+    /// a boxed "?").
+    private var displayTitle: String {
+        let raw = header?.title ?? state.hostLabel
+        var scalars = String.UnicodeScalarView()
+        for scalar in raw.unicodeScalars {
+            switch scalar.properties.generalCategory {
+            case .privateUse, .unassigned, .surrogate:
+                continue
+            default:
+                scalars.append(scalar)
+            }
+        }
+        let cleaned = String(scalars).trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? raw : cleaned
+    }
+
+    /// "Opus 4.5 · high · 18%".
+    private var statusLine: String {
+        guard let header else {
+            switch phase {
+            case .connecting: return "Connecting\u{2026}"
+            case .reconnecting: return "Reconnecting\u{2026}"
+            default: return state.hostLabel
+            }
+        }
+        var parts: [String] = []
+        if let model = shortModelName(header.modelName ?? header.modelId) {
+            parts.append(model)
+        } else if let cwd = header.cwd, !cwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            parts.append(shortenPath(cwd, maxLen: 24))
+        }
+        if let level = header.thinkingLevel, !level.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            parts.append(level)
+        }
+        if let percent = header.contextPercent, AppSettings.shared.showTokenUsage {
+            parts.append("\(min(max(Int(percent.rounded()), 0), 100))%")
+        }
+        if state.readOnly { parts.append("view only") }
+        return parts.isEmpty ? state.hostLabel : parts.joined(separator: " \u{00B7} ")
+    }
+
+    private var dotStyle: StatusDot {
+        switch phase {
+        case .live: return isStreaming ? .working : .idle
+        case .connecting, .reconnecting: return .connecting
+        case .ended, .failed: return .down
+        }
+    }
+
+    // MARK: Bottom
+
+    @ViewBuilder
+    private var bottomStack: some View {
+        VStack(spacing: 10) {
+            if state.readOnly {
+                ReadOnlyFooter()
+            } else {
+                if let approval = approvalRequest {
+                    ApprovalCapsule(
+                        request: approval,
+                        total: state.pending.count,
+                        enabled: live
+                    ) { label in actions.respond(reqId: approval.reqId, value: label) }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                composer
+            }
+        }
+        .padding(.bottom, 4)
+    }
+
+    private var composer: some View {
         let latestRun = state.commandRuns.last
-        let notice: PendingNotice? = firstRequest.map { $0.isApproval ? .approval : .question }
         return Composer(
             text: $draft,
             phase: phase,
             canSend: writable,
             isStreaming: isStreaming,
             isAborting: header?.isAborting == true,
-            queuedCount: header?.queuedCount ?? 0,
-            pendingNotice: notice,
-            onBackToRequest: { composeForReq = nil },
+            placeholder: placeholder,
+            chips: chips,
+            onChip: { chip in
+                if chip.id == "question" { composeForReq = nil }
+            },
+            onClearChip: { chip in
+                switch chip.id {
+                case "target": target = nil
+                case "answer":
+                    if let request = answerRequest {
+                        actions.respond(reqId: request.reqId, value: nil)
+                        draft = ""
+                    }
+                default: break
+                }
+            },
             onSend: send,
-            onStop: { actions.abort() },
+            onStop: { stop() },
+            focusRequest: focusRequest,
             suggestions: suggestions,
             onPickSuggestion: { draft = $0.insert },
-            commandsUnsupported: live && !controls.commands && draft.drop(while: { $0.isWhitespace }).hasPrefix("/"),
+            commandsUnsupported: live && !controls.commands && target == nil && answerRequest == nil
+                && draft.drop(while: { $0.isWhitespace }).hasPrefix("/"),
             onOpenCommands: controls.commands ? { sheet = .commands } : nil,
             isCommand: isCommandDraft,
             run: latestRun,
@@ -259,12 +459,25 @@ struct SessionScreenImpl: View {
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty { return }
-        if isCommandDraft {
+        if let request = answerRequest {
+            actions.respond(reqId: request.reqId, value: text)
+            draft = ""
+        } else if let target {
+            actions.agentCommand(agentId: target.id, command: .chat, text: text)
+            draft = ""
+            showLocalToast("Sent to @\(target.displayName)")
+        } else if isCommandDraft {
             runCommand(text)
         } else {
+            if isStreaming { showLocalToast("Steering the current turn") }
             actions.sendPrompt(text)
             draft = ""
         }
+    }
+
+    private func stop() {
+        actions.abort()
+        composeForReq = nil
     }
 
     private func runCommand(_ text: String) {
@@ -280,14 +493,18 @@ struct SessionScreenImpl: View {
 
     private func respond(_ request: PendingRequest, _ value: String?) {
         actions.respond(reqId: request.reqId, value: value)
-        let expectsFollowUp = !request.isApproval && value != PendingRequest.chat
-            && !(request.kind == .select && value == nil)
+        if value == PendingRequest.chat { focusRequest += 1 }
+        let expectsFollowUp = request.isQuestion && value != PendingRequest.chat && value != nil
         if expectsFollowUp {
             answered = optimisticToggle(request, value)
             answeredUntil = nowMs() + followUpHoldMs
         } else {
             answered = nil
         }
+    }
+
+    private func showLocalToast(_ text: String) {
+        withAnimation(.snappy) { localToast = LocalToast(text: text) }
     }
 
     private func runToast(_ toasts: [Toast]) async {
@@ -299,7 +516,7 @@ struct SessionScreenImpl: View {
             actions.dismissToast(id: toast.id)
         }
         withAnimation(.snappy) { shownToast = newest }
-        let seconds: Int = newest.level == .error ? 10 : 4
+        let seconds: Int = newest.level == .error ? 8 : 3
         try? await Task.sleep(for: .seconds(seconds))
         // Shown long enough, or superseded by a newer toast (the task was cancelled).
         actions.dismissToast(id: newest.id)
@@ -312,121 +529,83 @@ struct SessionScreenImpl: View {
 
     @ViewBuilder
     private func sheetContent(_ which: SessionSheet) -> some View {
-        switch which {
-        case .agents:
-            AgentsSheet(
-                agents: state.agents,
-                controlsEnabled: writable,
-                onCommand: { id, command, text in actions.agentCommand(agentId: id, command: command, text: text) }
-            )
-        case .commands:
-            CommandPaletteSheet(commands: state.commands) { command in
-                if controls.modelPicker && pickerCommands.contains("/\(command.name)") {
-                    sheet = .models
-                } else if command.takesArgs {
-                    sheet = nil
-                    draft = "/\(command.name) "
-                } else {
-                    sheet = nil
-                    runCommand("/\(command.name)")
+        Group {
+            switch which {
+            case .agents:
+                AgentsSheet(
+                    agents: state.agents,
+                    controlsEnabled: writable,
+                    onCommand: { id, command, text in actions.agentCommand(agentId: id, command: command, text: text) },
+                    onMessage: { agent in
+                        target = agent
+                        focusRequest += 1
+                    },
+                    onToast: { showLocalToast($0) }
+                )
+            case .commands:
+                CommandPaletteSheet(commands: state.commands) { command in
+                    if controls.modelPicker && pickerCommands.contains("/\(command.name)") {
+                        sheet = .models
+                    } else if command.takesArgs {
+                        sheet = nil
+                        draft = "/\(command.name) "
+                        focusRequest += 1
+                    } else {
+                        sheet = nil
+                        runCommand("/\(command.name)")
+                    }
                 }
-            }
-        case .models:
-            ModelSheet(
-                supported: controls.modelPicker,
-                commandsAvailable: controls.commands,
-                catalog: state.models,
-                loading: state.loadingModels,
-                currentModelName: header?.modelName ?? header?.modelId,
-                currentThinking: header?.thinkingLevel,
-                onLoad: { actions.loadModels() },
-                onPickModel: { model in
-                    sheet = nil
-                    actions.setModel(provider: model.provider, id: model.id)
-                },
-                onPickThinking: { actions.setThinking($0) },
-                onSearch: { actions.searchModels($0) }
-            )
-        case .settings:
-            SettingsView()
-        }
-    }
-
-    // MARK: Toolbar
-
-    @ToolbarContentBuilder
-    private var toolbarContent: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
-            Button(action: onBack) {
-                Image(systemName: "chevron.backward")
-            }
-            .accessibilityLabel("Back")
-        }
-        ToolbarItem(placement: .principal) {
-            SessionTitle(
-                header: header,
-                hostLabel: state.hostLabel,
-                phase: phase,
-                onModels: writable && header != nil ? { sheet = .models } : nil
-            )
-        }
-        .sharedBackgroundVisibility(.hidden)
-        if state.readOnly {
-            ToolbarItem(placement: .topBarTrailing) {
-                ReadOnlyBadge()
-            }
-            .sharedBackgroundVisibility(.hidden)
-        }
-        if runningSubagents > 0 {
-            ToolbarItem(placement: .topBarTrailing) {
-                RunningAgentsChip(count: runningSubagents) { sheet = .agents }
+            case .models:
+                ModelSheet(
+                    supported: controls.modelPicker,
+                    commandsAvailable: controls.commands,
+                    catalog: state.models,
+                    loading: state.loadingModels,
+                    currentModelName: header?.modelName ?? header?.modelId,
+                    currentThinking: header?.thinkingLevel,
+                    onLoad: { actions.loadModels() },
+                    onPickModel: { model in
+                        sheet = nil
+                        actions.setModel(provider: model.provider, id: model.id)
+                        showLocalToast("Model \u{2192} \(model.name)")
+                    },
+                    onPickThinking: { actions.setThinking($0) },
+                    onSearch: { actions.searchModels($0) }
+                )
+            case .settings:
+                SettingsView()
             }
         }
-        ToolbarSpacer(.fixed, placement: .topBarTrailing)
-        ToolbarItem(placement: .topBarTrailing) {
-            moreMenu
-        }
-    }
-
-    private var moreMenu: some View {
-        Menu {
-            if writable {
-                Button("Model & thinking", systemImage: "brain") { sheet = .models }
-            }
-            if writable && controls.commands {
-                Button("Commands", systemImage: "slash.circle") { sheet = .commands }
-            }
-            Button(
-                state.agents.isEmpty ? "Agents" : "Agents (\(state.agents.count))",
-                systemImage: "point.3.connected.trianglepath.dotted"
-            ) { sheet = .agents }
-            Button("Settings", systemImage: "gearshape") { sheet = .settings }
-            Divider()
-            Button("Disconnect", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive, action: onDisconnect)
-        } label: {
-            Image(systemName: "ellipsis")
-        }
-        .accessibilityLabel("More options")
+        .tint(Color.primary)
     }
 
     // MARK: Toasts
 
     @ViewBuilder
     private var toastOverlay: some View {
-        if let toast = shownToast {
-            ToastView(toast: toast) {
-                actions.dismissToast(id: toast.id)
-                withAnimation(.snappy) { shownToast = nil }
+        VStack(spacing: 6) {
+            if let toast = localToast {
+                ToastCapsule(text: toast.text, level: .info, onDismiss: {
+                    withAnimation(.snappy) { localToast = nil }
+                })
+                .id(toast.id)
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
-            .id(toast.id)
-            .padding(.horizontal, 16)
-            .padding(.bottom, 12)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
+            if let toast = shownToast {
+                ToastCapsule(text: toast.text, level: toast.level, onDismiss: {
+                    actions.dismissToast(id: toast.id)
+                    withAnimation(.snappy) { shownToast = nil }
+                })
+                .id(toast.id)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
         }
+        .padding(.top, 62)
+        .padding(.horizontal, 24)
     }
 }
 
-/// For a multi-select toggle, flip the option locally so the waiting panel already shows the new check.
+/// For a multi-select toggle, flip the option locally so the waiting sheet already shows the new check.
 private func optimisticToggle(_ request: PendingRequest, _ value: String?) -> PendingRequest {
     guard request.selectionMarker == "checkbox", let value else { return request }
     guard let index = request.options.firstIndex(where: { $0.label == value }), index < request.markableCount else {
@@ -450,184 +629,174 @@ private func rewindMessage(prompt: UserItem, busy: Bool) -> String {
         + "\u{201C}\(preview)\(ellipsis)\u{201D}"
 }
 
-// MARK: - Title
-
-private struct SessionTitle: View {
-    let header: SessionHeaderInfo?
-    let hostLabel: String
-    let phase: Phase
-    let onModels: (() -> Void)?
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                ConnectionDot(phase: phase)
-                Text(displayTitle)
-                    .font(.headline)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-            if let onModels {
-                Button(action: onModels) { subtitle }
-                    .buttonStyle(.plain)
-                    .accessibilityHint("Model & thinking")
-            } else {
-                subtitle
-            }
-        }
-        .frame(maxWidth: 260)
+/// "Claude Opus 4.5" → "Opus 4.5"; "anthropic/claude-opus-4-5" → "claude-opus-4-5".
+private func shortModelName(_ raw: String?) -> String? {
+    guard var name = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
+    if let slash = name.lastIndex(of: "/") { name = String(name[name.index(after: slash)...]) }
+    for prefix in ["Claude ", "claude "] where name.hasPrefix(prefix) {
+        name = String(name.dropFirst(prefix.count))
     }
-
-    /// The title without glyphs iOS cannot draw (terminal icon-font / private-use characters show as
-    /// a boxed "?").
-    private var displayTitle: String {
-        let raw = header?.title ?? hostLabel
-        var scalars = String.UnicodeScalarView()
-        for scalar in raw.unicodeScalars {
-            switch scalar.properties.generalCategory {
-            case .privateUse, .unassigned, .surrogate:
-                continue
-            default:
-                scalars.append(scalar)
-            }
-        }
-        let cleaned = String(scalars).trimmingCharacters(in: .whitespacesAndNewlines)
-        return cleaned.isEmpty ? raw : cleaned
-    }
-
-    private var modelText: String {
-        guard let header else { return phase == .connecting ? "Connecting…" : hostLabel }
-        if let model = header.modelName ?? header.modelId,
-           !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return model
-        }
-        if let cwd = header.cwd, !cwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return shortenPath(cwd, maxLen: 24)
-        }
-        return hostLabel
-    }
-
-    /// model · thinking level · context ring, all plain secondary text.
-    private var subtitle: some View {
-        HStack(spacing: 4) {
-            Text(modelText)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .layoutPriority(-1)
-            if let level = header?.thinkingLevel, !level.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text("·")
-                Text(level)
-                    .lineLimit(1)
-                    .accessibilityLabel("Thinking level \(level)")
-            }
-            if let percent = header?.contextPercent, AppSettings.shared.showTokenUsage {
-                Text("·")
-                ContextMeter(percent: percent)
-            }
-        }
-        .font(.caption2)
-        .foregroundStyle(.secondary)
-    }
+    return name
 }
 
-private struct ContextMeter: View {
-    let percent: Double
+// MARK: - Top bar
+
+/// Back circle · title capsule (→ model sheet) · subagents circle · more circle, all Liquid Glass.
+private enum StatusDot { case working, idle, connecting, down }
+
+private struct TopBar<MenuItems: View>: View {
+
+    let title: String
+    let status: String
+    let dot: StatusDot
+    /// Running subagent count, or nil to hide the subagents circle.
+    let subagents: Int?
+    let canOpenModels: Bool
+    let onBack: () -> Void
+    let onModels: () -> Void
+    let onAgents: () -> Void
+    @ViewBuilder let menu: () -> MenuItems
 
     var body: some View {
-        let rounded = min(max(Int(percent.rounded()), 0), 100)
-        let color: Color = percent >= 90 ? .red : (percent >= 75 ? Oms.Status.warn : .secondary)
-        HStack(spacing: 3) {
-            ZStack {
-                Circle()
-                    .stroke(Color(.tertiarySystemFill), lineWidth: 2)
-                Circle()
-                    .trim(from: 0, to: min(max(percent / 100, 0), 1))
-                    .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-            }
-            .frame(width: 12, height: 12)
-            Text("\(rounded)%")
-                .font(.caption2)
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .contentTransition(.numericText(value: Double(rounded)))
-        }
-        .animation(.snappy, value: rounded)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Context \(rounded) percent used")
-    }
-}
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                Button(action: onBack) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(.circle)
+                }
+                .buttonStyle(.press(0.92))
+                .glassEffect(.regular.interactive(), in: .circle)
+                .accessibilityLabel("Back")
 
-private struct ConnectionDot: View {
-    let phase: Phase
-
-    private var color: Color {
-        switch phase {
-        case .live: return Oms.Status.live
-        case .connecting, .reconnecting: return Oms.Status.warn
-        case .ended, .failed: return .red
-        }
-    }
-
-    private var label: String {
-        switch phase {
-        case .live: return "Connected"
-        case .connecting: return "Connecting"
-        case .reconnecting: return "Reconnecting"
-        case .ended: return "Session ended"
-        case .failed: return "Connection failed"
-        }
-    }
-
-    var body: some View {
-        Group {
-            if phase == .connecting || phase == .reconnecting {
-                // Only animate while pulsing so a live session schedules no frames.
-                Circle().fill(color)
-                    .phaseAnimator([1.0, 0.3]) { view, alpha in
-                        view.opacity(alpha)
-                    } animation: { _ in
-                        .easeInOut(duration: 0.7)
+                Button(action: onModels) {
+                    VStack(spacing: 1) {
+                        Text(title)
+                            .font(Mini.font(14, .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        HStack(spacing: 5) {
+                            dotView
+                            Text(status)
+                                .font(Mini.font(11))
+                                .foregroundStyle(Mini.ink(0.55))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
                     }
-            } else {
-                Circle().fill(color)
+                    .padding(.horizontal, 14)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .contentShape(.capsule)
+                }
+                .buttonStyle(.press(0.97))
+                .disabled(!canOpenModels)
+                .glassEffect(.regular.interactive(), in: .capsule)
+                .accessibilityHint(canOpenModels ? "Model and thinking" : "")
+
+                if let subagents {
+                    Button(action: onAgents) {
+                        SubagentsGlyph()
+                            .frame(width: 44, height: 44)
+                            .overlay(alignment: .topTrailing) {
+                                if subagents > 0 {
+                                    Text("\(subagents)")
+                                        .font(Mini.font(10, .bold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(Mini.onSolid)
+                                        .frame(minWidth: 17, minHeight: 17)
+                                        .background(Mini.solid, in: .capsule)
+                                        .offset(x: 3, y: -3)
+                                        .contentTransition(.numericText(value: Double(subagents)))
+                                }
+                            }
+                            .contentShape(.circle)
+                    }
+                    .buttonStyle(.press(0.92))
+                    .glassEffect(.regular.interactive(), in: .circle)
+                    .accessibilityLabel(subagents > 0 ? "\(subagents) subagents running" : "Subagents")
+                    .transition(.scale.combined(with: .opacity))
+                }
+
+                Menu {
+                    menu()
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(.circle)
+                }
+                .glassEffect(.regular.interactive(), in: .circle)
+                .accessibilityLabel("More")
             }
         }
-        .frame(width: 8, height: 8)
-        .accessibilityLabel(label)
+        .padding(.horizontal, 12)
+        .padding(.top, 2)
+        .animation(.snappy, value: subagents)
+    }
+
+    @ViewBuilder
+    private var dotView: some View {
+        switch dot {
+        case .working: PulseDot(color: Mini.live, size: 6)
+        case .idle: Circle().fill(Mini.ink(0.4)).frame(width: 6, height: 6)
+        case .connecting: PulseDot(color: Oms.Status.warn, size: 6)
+        case .down: Circle().fill(Mini.diffDel).frame(width: 6, height: 6)
+        }
     }
 }
 
-private struct ReadOnlyBadge: View {
+/// Two overlapping 9pt rings.
+private struct SubagentsGlyph: View {
     var body: some View {
-        Label("View only", systemImage: "eye")
-            .font(.caption.weight(.semibold))
-            .labelStyle(.titleAndIcon)
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .glassEffect(.regular, in: .capsule)
+        ZStack {
+            Circle().stroke(Color.primary, lineWidth: 1.5)
+                .frame(width: 9, height: 9)
+                .offset(x: -3, y: 2.5)
+            Circle().stroke(Color.primary, lineWidth: 1.5)
+                .frame(width: 9, height: 9)
+                .offset(x: 3, y: -2.5)
+        }
     }
 }
 
-private struct RunningAgentsChip: View {
-    let count: Int
-    let onTap: () -> Void
+// MARK: - Toast
+
+private struct ToastCapsule: View {
+    let text: String
+    let level: ToastLevel
+    let onDismiss: () -> Void
 
     var body: some View {
-        Button(action: onTap) {
-            HStack(spacing: 4) {
-                Image(systemName: "point.3.connected.trianglepath.dotted")
-                    .symbolEffect(.pulse, options: .repeating)
-                Text("\(count)")
-                    .monospacedDigit()
-                    .contentTransition(.numericText(value: Double(count)))
+        HStack(spacing: 7) {
+            switch level {
+            case .error:
+                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Mini.diffDel)
+            case .warning:
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Oms.Status.warn)
+            case .info:
+                EmptyView()
             }
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.teal)
+            Text(text)
+                .font(Mini.font(13.5, .medium))
+                .lineLimit(3)
+                .multilineTextAlignment(.center)
         }
-        .animation(.snappy, value: count)
-        .accessibilityLabel("\(count) subagents running. Show agents")
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .glassEffect(.regular, in: .capsule)
+        .onTapGesture(perform: onDismiss)
+        .gesture(
+            DragGesture(minimumDistance: 10).onEnded { value in
+                if value.translation.height < -12 { onDismiss() }
+            }
+        )
+        .accessibilityAddTraits(.isStaticText)
+        .accessibilityAction(named: "Dismiss", onDismiss)
     }
 }
 
@@ -734,66 +903,6 @@ private struct ConnectionBanner: View {
     }
 }
 
-// MARK: - Toast
-
-private struct ToastView: View {
-    let toast: Toast
-    let onDismiss: () -> Void
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: icon)
-                .foregroundStyle(iconColor)
-            Text(toast.text)
-                .font(.subheadline)
-                .lineLimit(4)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button(action: onDismiss) {
-                Image(systemName: "xmark")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 28, height: 28)
-                    .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss")
-        }
-        .padding(.leading, 16)
-        .padding(.trailing, 8)
-        .padding(.vertical, 10)
-        .glassEffect(tinted, in: .rect(cornerRadius: 22))
-        .gesture(
-            DragGesture(minimumDistance: 12).onEnded { value in
-                if value.translation.height > 20 { onDismiss() }
-            }
-        )
-    }
-
-    private var tinted: Glass {
-        switch toast.level {
-        case .error: return .regular.tint(Color.red.opacity(0.22))
-        case .warning: return .regular.tint(Color.orange.opacity(0.22))
-        case .info: return .regular
-        }
-    }
-
-    private var icon: String {
-        switch toast.level {
-        case .error: return "exclamationmark.octagon.fill"
-        case .warning: return "exclamationmark.triangle.fill"
-        case .info: return "info.circle.fill"
-        }
-    }
-
-    private var iconColor: Color {
-        switch toast.level {
-        case .error: return .red
-        case .warning: return .orange
-        case .info: return .accentColor
-        }
-    }
-}
-
 #Preview("Session") {
     SessionScreenImpl(
         state: buildDemoUiState(),
@@ -802,14 +911,5 @@ private struct ToastView: View {
         onDisconnect: {},
         onRescan: {}
     )
-    .tint(Oms.accent)
-}
-
-#Preview("Reconnecting, view only") {
-    var state = buildDemoUiState()
-    state.readOnly = true
-    state.pending = []
-    state.connection = ConnectionStatus(phase: .reconnecting, attempt: 2, nextRetryAtMs: nowMs() + 5_000)
-    return SessionScreenImpl(state: state, actions: NoopActions.shared, onBack: {}, onDisconnect: {}, onRescan: {})
-        .tint(Oms.accent)
+    .preferredColorScheme(.dark)
 }

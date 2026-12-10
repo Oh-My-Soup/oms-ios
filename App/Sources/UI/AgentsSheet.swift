@@ -2,267 +2,292 @@ import OmsProtocol
 import SwiftUI
 
 /*
- * Port of AgentsSheet.kt: the main agent and its subagents, with progress, recent output and
- * chat / kill / revive controls. Content of a `.sheet`.
+ * Subagents sheet (Minimal glass): large title, "N running · tap a row for actions", one inset
+ * group of subagents. Tapping a row (or swiping it left) slides it over to reveal Message and
+ * Kill / Revive. Message closes the sheet and targets the composer at that subagent.
  */
 
 private let statusOrder: [String: Int] = ["running": 0, "idle": 1, "parked": 2, "aborted": 3]
-
-func agentStatusColor(_ status: String) -> Color {
-    switch status {
-    case "running": return Oms.Status.live
-    case "idle": return Oms.accent
-    case "aborted": return Color(.systemRed)
-    default: return Oms.Status.parked
-    }
-}
+private let revealWidth: CGFloat = 150
 
 struct AgentsSheet: View {
     let agents: [AgentInfo]
     let controlsEnabled: Bool
     let onCommand: (_ agentId: String, AgentCommand, _ text: String?) -> Void
+    let onMessage: (AgentInfo) -> Void
+    let onToast: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @State private var swiped: String?
 
     init(
         agents: [AgentInfo],
         controlsEnabled: Bool,
-        onCommand: @escaping (_ agentId: String, AgentCommand, _ text: String?) -> Void
+        onCommand: @escaping (_ agentId: String, AgentCommand, _ text: String?) -> Void,
+        onMessage: @escaping (AgentInfo) -> Void = { _ in },
+        onToast: @escaping (String) -> Void = { _ in }
     ) {
         self.agents = agents
         self.controlsEnabled = controlsEnabled
         self.onCommand = onCommand
+        self.onMessage = onMessage
+        self.onToast = onToast
     }
 
-    private var sorted: [AgentInfo] {
-        agents.enumerated().sorted { lhs, rhs in
-            let l = (lhs.element.kind == "main" ? 0 : 1, statusOrder[lhs.element.status] ?? 9, lhs.offset)
-            let r = (rhs.element.kind == "main" ? 0 : 1, statusOrder[rhs.element.status] ?? 9, rhs.offset)
-            return l < r
-        }.map(\.element)
+    private var subs: [AgentInfo] {
+        agents.enumerated()
+            .filter { $0.element.kind != "main" }
+            .sorted { lhs, rhs in
+                let l = (statusOrder[lhs.element.status] ?? 9, lhs.offset)
+                let r = (statusOrder[rhs.element.status] ?? 9, rhs.offset)
+                return l < r
+            }
+            .map(\.element)
     }
 
-    private var running: Int { agents.filter { $0.status == "running" }.count }
+    private var running: Int { subs.filter { $0.status == "running" }.count }
+
+    /// The running subagent with the freshest output, for the "Latest from" box.
+    private var latest: (AgentInfo, [String])? {
+        for agent in subs where agent.status == "running" {
+            let lines = (agent.progress?.recentOutput ?? []).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            if !lines.isEmpty { return (agent, Array(lines.suffix(3))) }
+        }
+        return nil
+    }
 
     var body: some View {
-        NavigationStack {
-            List {
-                if agents.isEmpty {
-                    Text("No agents reported yet.")
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 24)
-                        .listRowBackground(Color.clear)
-                }
-                ForEach(sorted) { agent in
-                    Section {
-                        AgentCard(agent: agent, controlsEnabled: controlsEnabled, onCommand: onCommand)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                MiniSheetHeader(
+                    title: "Subagents",
+                    size: 26,
+                    subtitle: subs.isEmpty ? "None yet" : "\(running) running \u{00B7} tap a row for actions",
+                    onDone: { dismiss() }
+                )
+                .padding(.horizontal, -4)
+                if subs.isEmpty {
+                    Text("Subagents the agent starts show up here.")
+                        .font(Mini.font(14))
+                        .foregroundStyle(Mini.ink(0.5))
+                        .padding(.horizontal, 16)
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(Array(subs.enumerated()), id: \.element.id) { index, agent in
+                            if index > 0 {
+                                Rectangle().fill(Mini.separator).frame(height: 1)
+                            }
+                            SubagentRow(
+                                agent: agent,
+                                revealed: swiped == agent.id,
+                                controlsEnabled: controlsEnabled,
+                                onReveal: { reveal in
+                                    withAnimation(.timingCurve(0.2, 0.8, 0.2, 1, duration: 0.28)) {
+                                        swiped = reveal ? agent.id : (swiped == agent.id ? nil : swiped)
+                                    }
+                                },
+                                onMessage: {
+                                    swiped = nil
+                                    onMessage(agent)
+                                    dismiss()
+                                },
+                                onKill: {
+                                    onCommand(agent.id, .kill, nil)
+                                    onToast("Killed \(agent.displayName)")
+                                    withAnimation(.smooth) { swiped = nil }
+                                },
+                                onRevive: {
+                                    onCommand(agent.id, .revive, nil)
+                                    onToast("Revived \(agent.displayName)")
+                                    withAnimation(.smooth) { swiped = nil }
+                                }
+                            )
+                        }
                     }
+                    .background(rowFill, in: .rect(cornerRadius: 22, style: .continuous))
+                    .clipShape(.rect(cornerRadius: 22, style: .continuous))
+                    .padding(.horizontal, 16)
+                }
+                if let latest {
+                    Text("Latest from \(latest.0.displayName)")
+                        .font(Mini.font(12.5))
+                        .foregroundStyle(Mini.ink(0.5))
+                        .padding(.horizontal, 22)
+                        .padding(.top, 6)
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(Array(latest.1.enumerated()), id: \.offset) { _, line in
+                            Text(cleanTerminalText(line))
+                                .font(Mini.mono(11.5))
+                                .foregroundStyle(Mini.ink(0.8))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+                    .background(Mini.codeFill, in: .rect(cornerRadius: 18, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Mini.ink(0.08), lineWidth: 1)
+                    }
+                    .padding(.horizontal, 16)
                 }
             }
-            .listStyle(.insetGrouped)
-            .listSectionSpacing(12)
-            .navigationTitle("Agents")
-            .navigationSubtitle("\(running) running \u{00B7} \(agents.count) total")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Close", systemImage: "xmark") { dismiss() }
-                }
-            }
-            .animation(.smooth, value: agents)
+            .padding(.bottom, 24)
         }
+        .scrollBounceBehavior(.basedOnSize)
+        .animation(.smooth, value: agents)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
+
+    private var rowFill: Color { Color(light: 0xFFFFFF, dark: 0x232326) }
 }
 
-private struct AgentCard: View {
+private struct SubagentRow: View {
     let agent: AgentInfo
+    let revealed: Bool
     let controlsEnabled: Bool
-    let onCommand: (_ agentId: String, AgentCommand, _ text: String?) -> Void
+    let onReveal: (Bool) -> Void
+    let onMessage: () -> Void
+    let onKill: () -> Void
+    let onRevive: () -> Void
 
-    var body: some View {
-        let statusColor = agentStatusColor(agent.status)
-        let progress = agent.progress
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "circle.fill")
-                    .font(.system(size: 9))
-                    .foregroundStyle(statusColor)
-                    .symbolEffect(.pulse, isActive: agent.status == "running")
-                    .accessibilityLabel("Status \(agent.status)")
-                Text(agent.displayName)
-                    .font(.headline)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                KindChip(kind: agent.kind)
-                Text(agent.status)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(statusColor)
-                    .contentTransition(.interpolate)
-            }
-            if let task = progress?.task, !task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text(task)
-                    .font(.subheadline)
-                    .lineLimit(3)
-            }
-            activityLine(progress)
-            if let stats = statsText(progress) {
-                Text(stats)
-                    .font(.footnote)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .contentTransition(.numericText())
-            }
-            let recent = Array((progress?.recentOutput ?? []).suffix(2))
-                .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            if !recent.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(Array(recent.enumerated()), id: \.offset) { _, line in
-                        Text(cleanTerminalText(line))
-                            .font(Oms.monoSmall)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(.fill.tertiary, in: .rect(cornerRadius: 10))
-            }
-            if agent.kind == "sub" {
-                AgentChatField(enabled: controlsEnabled) { text in
-                    onCommand(agent.id, .chat, text)
-                }
-                .id(agent.id)
-                controlButtons
-            }
+    @GestureState private var drag: CGFloat = 0
+
+    private var killed: Bool { agent.status == "aborted" }
+    private var canKill: Bool { agent.status == "running" || agent.status == "idle" }
+    private var canRevive: Bool { agent.status == "parked" || agent.status == "aborted" }
+
+    private var dotColor: Color {
+        switch agent.status {
+        case "running": return Mini.live
+        case "aborted": return Mini.diffDel
+        default: return Mini.ink(0.4)
         }
-        .padding(.vertical, 6)
     }
 
-    @ViewBuilder
-    private func activityLine(_ progress: AgentProgressInfo?) -> some View {
-        let currentTool = progress?.currentTool
-        let lastIntent = progress?.lastIntent
-        if agent.status == "running", let currentTool, !currentTool.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            HStack(spacing: 6) {
-                Image(systemName: toolIcon(currentTool))
-                    .font(.caption)
-                    .symbolEffect(.pulse)
-                Text(currentTool)
-                    .font(Oms.monoSmall)
+    private var trailing: String {
+        switch agent.status {
+        case "running":
+            if let ms = agent.progress?.durationMs, ms > 0 { return clock(ms) }
+            return "running"
+        case "aborted": return "killed"
+        default: return agent.status
+        }
+    }
+
+    var body: some View {
+        let base: CGFloat = revealed ? -revealWidth : 0
+        let offset = min(0, max(-revealWidth - 20, base + drag))
+        ZStack(alignment: .trailing) {
+            HStack(spacing: 0) {
+                Button(action: onMessage) {
+                    Text("Message")
+                        .font(Mini.font(14, .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 80)
+                        .frame(maxHeight: .infinity)
+                        .background(Color(light: 0xD9D9DE, dark: 0x3A3A3F))
+                }
+                .buttonStyle(.plain)
+                if canKill || canRevive {
+                    Button(action: canKill ? onKill : onRevive) {
+                        Text(canKill ? "Kill" : "Revive")
+                            .font(Mini.font(14, .bold))
+                            .foregroundStyle(Mini.onSolid)
+                            .frame(width: 70)
+                            .frame(maxHeight: .infinity)
+                            .background(Mini.solid)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Color.clear.frame(width: 70)
+                }
+            }
+            .disabled(!controlsEnabled)
+            .opacity(offset < -4 ? 1 : 0)
+
+            content
+                .background(Color(light: 0xFFFFFF, dark: 0x232326))
+                .offset(x: offset)
+                .onTapGesture { onReveal(!revealed) }
+                .gesture(
+                    DragGesture(minimumDistance: 14)
+                        .updating($drag) { value, state, _ in
+                            if abs(value.translation.width) > abs(value.translation.height) {
+                                state = value.translation.width
+                            }
+                        }
+                        .onEnded { value in
+                            guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                            let end = base + value.predictedEndTranslation.width
+                            onReveal(end < -revealWidth / 2)
+                        }
+                )
+        }
+        .clipped()
+        .accessibilityElement(children: .combine)
+        .accessibilityAction(named: "Message") { onMessage() }
+        .accessibilityAction(named: canKill ? "Kill" : "Revive") { canKill ? onKill() : onRevive() }
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 10) {
+                if agent.status == "running" {
+                    PulseDot(color: dotColor, size: 8)
+                } else if agent.status == "idle" || agent.status == "parked" {
+                    Circle().strokeBorder(dotColor, lineWidth: 1.5).frame(width: 8, height: 8)
+                } else {
+                    Circle().fill(dotColor).frame(width: 8, height: 8)
+                }
+                Text(agent.displayName)
+                    .font(Mini.font(15.5, .semibold))
+                    .foregroundStyle(killed ? Mini.ink(0.45) : Color.primary)
                     .lineLimit(1)
-                if let lastIntent, !lastIntent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Text(lastIntent)
-                        .font(.footnote)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(trailing)
+                    .font(Mini.mono(12))
+                    .monospacedDigit()
+                    .foregroundStyle(Mini.ink(0.55))
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                if let task = agent.progress?.task, !task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(task)
+                        .font(Mini.font(13.5))
+                        .foregroundStyle(Mini.ink(0.62))
+                        .lineLimit(2)
+                }
+                if let last = lastLine {
+                    Text(last)
+                        .font(Mini.mono(11))
+                        .foregroundStyle(Mini.ink(0.4))
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
             }
-            .foregroundStyle(.secondary)
-        } else if let lastIntent, !lastIntent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            Text(lastIntent)
-                .font(.footnote)
-                .italic()
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
+            .padding(.leading, 18)
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 13)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(.rect)
     }
 
-    private func statsText(_ progress: AgentProgressInfo?) -> String? {
-        if let progress {
-            return [
-                pluralize(progress.toolCount, "tool"),
-                "\(formatTokens(progress.tokens)) tokens",
-                formatCost(progress.cost),
-                formatDuration(progress.durationMs),
-            ].joined(separator: " \u{00B7} ")
+    private var lastLine: String? {
+        if let line = agent.progress?.recentOutput.last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) {
+            return cleanTerminalText(line)
         }
-        return agent.lastActivityMs.map { "active \(relativeTime($0))" }
-    }
-
-    @ViewBuilder
-    private var controlButtons: some View {
-        let canKill = agent.status == "running" || agent.status == "idle"
-        let canRevive = agent.status == "parked" || agent.status == "aborted"
-        if canKill || canRevive {
-            HStack(spacing: 8) {
-                Spacer()
-                if canKill {
-                    Button(role: .destructive) {
-                        onCommand(agent.id, .kill, nil)
-                    } label: {
-                        Label("Kill", systemImage: "xmark")
-                    }
-                    .buttonStyle(.glass)
-                    .tint(.red)
-                }
-                if canRevive {
-                    Button {
-                        onCommand(agent.id, .revive, nil)
-                    } label: {
-                        Label("Revive", systemImage: "arrow.counterclockwise")
-                    }
-                    .buttonStyle(.glass)
-                }
-            }
-            .disabled(!controlsEnabled)
+        if let tool = agent.progress?.currentTool, agent.status == "running" {
+            return [tool, agent.progress?.lastIntent].compactMap { $0 }.joined(separator: " ")
         }
-    }
-}
-
-private struct KindChip: View {
-    let kind: String
-
-    var body: some View {
-        let main = kind == "main"
-        Label(kind, systemImage: "cpu")
-            .labelStyle(.titleAndIcon)
-            .font(.caption2.weight(.medium))
-            .foregroundStyle(main ? Oms.accent : Color.secondary)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .background(main ? AnyShapeStyle(Oms.accent.opacity(0.15)) : AnyShapeStyle(.fill.tertiary), in: .capsule)
-    }
-}
-
-private struct AgentChatField: View {
-    let enabled: Bool
-    let onSend: (String) -> Void
-
-    @State private var text = ""
-
-    var body: some View {
-        HStack(spacing: 6) {
-            TextField("Message this agent", text: $text)
-                .font(.subheadline)
-                .textInputAutocapitalization(.sentences)
-                .submitLabel(.send)
-                .onSubmit(send)
-            Button(action: send) {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.title2)
-            }
-            .buttonStyle(.borderless)
-            .disabled(!enabled || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            .accessibilityLabel("Send to agent")
-        }
-        .disabled(!enabled)
-        .padding(.leading, 14)
-        .padding(.trailing, 4)
-        .padding(.vertical, 4)
-        .background(.fill.tertiary, in: .capsule)
+        return agent.progress?.lastIntent
     }
 
-    private func send() {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        onSend(trimmed)
-        text = ""
+    private func clock(_ ms: Int64) -> String {
+        let total = Int(ms / 1000)
+        let h = total / 3600, m = (total % 3600) / 60, s = total % 60
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
     }
 }
 

@@ -2,8 +2,12 @@ import OmsProtocol
 import SwiftUI
 
 /*
- * Port of PendingPanel.kt: the host dialog that replaces the composer while a request is pending.
- * Floats over the bottom of the transcript as Liquid Glass.
+ * Host requests in the Minimal glass design:
+ * - Tool approvals float up as a glass capsule above the composer ("Allow oms to run", the command,
+ *   Deny / Always / Allow).
+ * - Questions (select requests) open a bottom sheet over a scrim: caption, title, an inset group of
+ *   options with check circles, "+ Other…", a solid Continue, and Chat about this / Stop.
+ * - Free-text answers (editor requests) use the composer's answer mode (see SessionScreenImpl).
  */
 
 private let sentinels: Set<String> = [PendingRequest.other, PendingRequest.chat, PendingRequest.next]
@@ -14,311 +18,354 @@ extension PendingRequest {
         !isApproval && kind == .select &&
             (selectionMarker != nil || options.contains { sentinels.contains($0.label) })
     }
+
+    /// Shown in the question sheet (approvals use the capsule, editors the composer).
+    var isQuestion: Bool { kind == .select && !isApproval }
+
+    var hasChatOption: Bool { options.contains { $0.label == PendingRequest.chat } }
 }
 
-/// Replaces the composer while a host dialog is pending. Shows the first request of the queue.
-/// `waiting` renders a just-answered request disabled while the host sends its follow-up step.
-struct PendingPanel: View {
+// MARK: - Approval capsule
+
+struct ApprovalCapsule: View {
+    let request: PendingRequest
+    let total: Int
+    let enabled: Bool
+    let onPick: (String) -> Void
+
+    @State private var approveTick = 0
+    @State private var denyTick = 0
+
+    init(request: PendingRequest, total: Int, enabled: Bool, onPick: @escaping (String) -> Void) {
+        self.request = request
+        self.total = total
+        self.enabled = enabled
+        self.onPick = onPick
+    }
+
+    private var tool: String {
+        let raw = request.approvalTool ?? ""
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "a tool" : raw
+    }
+
+    private var detail: String {
+        guard let newline = request.title.firstIndex(of: "\n") else { return "" }
+        return cleanTerminalText(
+            String(request.title[request.title.index(after: newline)...])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+    }
+
+    var body: some View {
+        let approve = request.approveOnceLabel
+        let deny = request.denyLabel
+        let others = request.options.map(\.label).filter { $0 != approve && $0 != deny }
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Text("Allow oms to run \(Text(tool).font(Mini.mono(12, .semibold)))")
+                    .font(Mini.font(12.5))
+                    .foregroundStyle(Mini.ink(0.6))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if total > 1 {
+                    Text("1 of \(total)")
+                        .font(Mini.font(11.5, .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(Mini.ink(0.5))
+                }
+            }
+            if !detail.isEmpty {
+                ScrollView {
+                    Text(detail)
+                        .font(Mini.mono(13.5))
+                        .lineSpacing(3)
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: 132)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                if let deny {
+                    Button {
+                        denyTick += 1
+                        onPick(deny)
+                    } label: { QuietCapsule(title: deny) }
+                        .buttonStyle(.press(0.96))
+                }
+                if others.count == 1, let other = others.first {
+                    Button { onPick(other) } label: { QuietCapsule(title: shortLabel(other)) }
+                        .buttonStyle(.press(0.96))
+                        .accessibilityLabel(other)
+                } else if others.count > 1 {
+                    Menu {
+                        ForEach(others, id: \.self) { label in
+                            Button(label) { onPick(label) }
+                        }
+                    } label: { QuietCapsule(title: "More") }
+                }
+                if let approve {
+                    Button {
+                        approveTick += 1
+                        onPick(approve)
+                    } label: { SolidCapsule(title: "Allow") }
+                        .buttonStyle(.press(0.96))
+                        .layoutPriority(1)
+                        .accessibilityLabel(approve)
+                }
+            }
+            .disabled(!enabled)
+            .opacity(enabled ? 1 : 0.5)
+            if !enabled {
+                Text("Reconnect to answer.")
+                    .font(Mini.font(12.5, .medium))
+                    .foregroundStyle(Mini.diffDel)
+            }
+        }
+        .padding(16)
+        .glassEffect(.regular, in: .rect(cornerRadius: 30, style: .continuous))
+        .shadow(color: .black.opacity(0.35), radius: 22, y: 12)
+        .padding(.horizontal, 12)
+        .appHaptic(.success, trigger: approveTick)
+        .appHaptic(.warning, trigger: denyTick)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Approval needed")
+    }
+
+    /// "Approve bash for this session" → "Always"; other labels as they are.
+    private func shortLabel(_ label: String) -> String {
+        let lower = label.lowercased()
+        if lower.contains("session") || lower.contains("always") { return "Always" }
+        return label
+    }
+}
+
+// MARK: - Question sheet
+
+/// Full-screen overlay: scrim plus the question card at the bottom.
+struct QuestionOverlay: View {
     let request: PendingRequest
     let total: Int
     let enabled: Bool
     let waiting: Bool
-    let isStreaming: Bool
     let onRespond: (PendingRequest, String?) -> Void
-    let onStop: () -> Void
     let onWriteInstead: () -> Void
+    let onToast: (String) -> Void
 
-    @State private var confirmCancel = false
-    @State private var contentHeight: CGFloat = 0
-    @State private var approveTick = 0
-    @State private var denyTick = 0
-
-    init(
-        request: PendingRequest,
-        total: Int,
-        enabled: Bool,
-        waiting: Bool,
-        isStreaming: Bool,
-        onRespond: @escaping (PendingRequest, String?) -> Void,
-        onStop: @escaping () -> Void,
-        onWriteInstead: @escaping () -> Void
-    ) {
-        self.request = request
-        self.total = total
-        self.enabled = enabled
-        self.waiting = waiting
-        self.isStreaming = isStreaming
-        self.onRespond = onRespond
-        self.onStop = onStop
-        self.onWriteInstead = onWriteInstead
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            Color.black.opacity(0.38)
+                .ignoresSafeArea()
+                .onTapGesture { if !waiting { onWriteInstead() } }
+                .accessibilityHidden(true)
+            QuestionCard(
+                request: request,
+                total: total,
+                enabled: enabled,
+                waiting: waiting,
+                onRespond: onRespond,
+                onWriteInstead: onWriteInstead,
+                onToast: onToast
+            )
+            .padding(.horizontal, 8)
+            .padding(.bottom, 8)
+        }
     }
+}
+
+private struct QuestionCard: View {
+    let request: PendingRequest
+    let total: Int
+    let enabled: Bool
+    let waiting: Bool
+    let onRespond: (PendingRequest, String?) -> Void
+    let onWriteInstead: () -> Void
+    let onToast: (String) -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @State private var confirmStop = false
+    @State private var pickTick = 0
 
     private var active: Bool { enabled && !waiting }
 
+    private var marker: String? { request.selectionMarker }
+    private var markable: Int { marker == nil ? 0 : min(max(request.markableCount, 0), request.options.count) }
+
+    private func isAction(_ index: Int, _ label: String) -> Bool {
+        sentinels.contains(label) || (marker != nil && index >= markable)
+    }
+
+    private var caption: String {
+        if !request.isAskQuestion { return "Choose an option" }
+        return marker == "checkbox" ? "oms is asking \u{00B7} choose any" : "oms is asking"
+    }
+
     var body: some View {
-        GlassEffectContainer(spacing: 12) {
-            VStack(alignment: .leading, spacing: 10) {
-                PanelHeader(request: request, total: total, waiting: waiting)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        requestBody
-                        if !enabled && !waiting {
-                            Text("Reconnect to answer.")
-                                .font(.footnote.weight(.medium))
-                                .foregroundStyle(.red)
-                        }
+        let indexed = Array(request.options.enumerated())
+        let rows = indexed.filter { !isAction($0.offset, $0.element.label) }
+        let hasOther = request.options.contains { $0.label == PendingRequest.other }
+        let hasNext = request.options.contains { $0.label == PendingRequest.next }
+        let extraActions = indexed.filter { isAction($0.offset, $0.element.label) && !sentinels.contains($0.element.label) }
+        let checked = request.checkedIndices.count
+
+        VStack(alignment: .leading, spacing: 14) {
+            Capsule()
+                .fill(Mini.ink(0.3))
+                .frame(width: 36, height: 5)
+                .frame(maxWidth: .infinity)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(caption)
+                        .font(Mini.font(12.5))
+                        .foregroundStyle(Mini.ink(0.55))
+                    Spacer()
+                    if waiting {
+                        ProgressView().controlSize(.mini)
+                    } else if total > 1 {
+                        Text("1 of \(total)")
+                            .font(Mini.font(11.5, .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(Mini.ink(0.5))
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+                }
+                Text(request.title)
+                    .font(Mini.font(21, .bold))
+                    .tracking(-0.4)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 6)
+
+            ViewThatFits(in: .vertical) {
+                optionsGroup(rows: rows, hasOther: hasOther)
+                ScrollView {
+                    optionsGroup(rows: rows, hasOther: hasOther)
                 }
                 .scrollBounceBehavior(.basedOnSize)
-                .frame(maxHeight: contentHeight)
-                footer
             }
-            .padding(.horizontal, 18)
-            .padding(.top, 16)
-            .padding(.bottom, 8)
-            .glassEffect(.regular, in: .rect(cornerRadius: 28))
-        }
-        .padding(.horizontal, 10)
-        .animation(.smooth, value: request)
-        .animation(.smooth, value: waiting)
-        .appHaptic(.success, trigger: approveTick)
-        .appHaptic(.warning, trigger: denyTick)
-        .onChange(of: request.reqId) { confirmCancel = false }
-        .alert("Cancel this question?", isPresented: $confirmCancel) {
-            Button("Cancel and abort", role: .destructive) {
-                onRespond(request, nil)
-            }
-            if hasChat {
-                Button("Chat about this") {
-                    onRespond(request, PendingRequest.chat)
+            .frame(maxHeight: 380)
+
+            if !extraActions.isEmpty {
+                HStack(spacing: 8) {
+                    ForEach(extraActions, id: \.offset) { _, option in
+                        Button { pick(option.label) } label: { QuietCapsule(title: option.label) }
+                            .buttonStyle(.press(0.96))
+                    }
                 }
+                .disabled(!active)
+            }
+
+            if hasNext {
+                Button {
+                    if marker == "checkbox" && checked == 0 {
+                        onToast("Pick at least one")
+                    } else {
+                        pick(PendingRequest.next)
+                    }
+                } label: {
+                    SolidCapsule(title: checked > 0 && marker == "checkbox" ? "Continue with \(checked)" : "Continue", height: 52)
+                        .contentTransition(.numericText(value: Double(checked)))
+                }
+                .buttonStyle(.press(0.97))
+                .disabled(!active)
+                .opacity(active ? 1 : 0.5)
+            }
+
+            HStack {
+                if request.hasChatOption {
+                    Button("Chat about this") { pick(PendingRequest.chat) }
+                        .disabled(!active)
+                } else {
+                    Button("Write a message", action: onWriteInstead)
+                        .disabled(waiting)
+                }
+                Spacer()
+                Button(request.isAskQuestion ? "Stop" : "Cancel") {
+                    if request.isAskQuestion { confirmStop = true } else { onRespond(request, nil) }
+                }
+                .disabled(!active)
+            }
+            .font(Mini.font(14.5))
+            .foregroundStyle(Mini.ink(0.7))
+            .buttonStyle(.press(0.96))
+            .padding(.horizontal, 8)
+
+            if !enabled && !waiting {
+                Text("Reconnect to answer.")
+                    .font(Mini.font(12.5, .medium))
+                    .foregroundStyle(Mini.diffDel)
+                    .padding(.horizontal, 8)
+            }
+        }
+        .padding(.top, 10)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 22)
+        .background(sheetFill, in: .rect(cornerRadius: 46, style: .continuous))
+        .glassEffect(.regular, in: .rect(cornerRadius: 46, style: .continuous))
+        .shadow(color: .black.opacity(0.5), radius: 30, y: -6)
+        .animation(.smooth(duration: 0.25), value: request)
+        .appHaptic(.selection, trigger: pickTick)
+        .onChange(of: request.reqId) { confirmStop = false }
+        .alert("Stop the agent?", isPresented: $confirmStop) {
+            Button("Stop", role: .destructive) { onRespond(request, nil) }
+            if request.hasChatOption {
+                Button("Chat about this") { pick(PendingRequest.chat) }
             }
             Button("Keep", role: .cancel) {}
         } message: {
             Text(
-                hasChat
-                    ? "Cancelling aborts the agent's current turn. To skip the question and keep the agent running, choose \u{201C}Chat about this\u{201D} instead."
-                    : "Cancelling aborts the agent's current turn."
+                request.hasChatOption
+                    ? "Stopping ends the agent's current turn. To skip the question and keep it running, choose \u{201C}Chat about this\u{201D}."
+                    : "Stopping ends the agent's current turn."
             )
         }
     }
 
-    private var hasChat: Bool { request.options.contains { $0.label == PendingRequest.chat } }
-
-    @ViewBuilder
-    private var requestBody: some View {
-        if request.isApproval {
-            ApprovalBody(request: request, enabled: active) { label in
-                if label == request.approveOnceLabel { approveTick += 1 }
-                if label == request.denyLabel { denyTick += 1 }
-                onRespond(request, label)
-            }
-        } else if request.kind == .editor {
-            EditorBody(request: request, enabled: active, onRespond: onRespond)
-                .id(request.reqId)
-        } else {
-            SelectBody(request: request, enabled: active, onRespond: onRespond)
-        }
+    private var sheetFill: LinearGradient {
+        let dark = scheme == .dark
+        return LinearGradient(
+            colors: dark
+                ? [Color(rgb: 0x505056).opacity(0.55), Color(rgb: 0x141416).opacity(0.84)]
+                : [Color.white.opacity(0.7), Color.white.opacity(0.92)],
+            startPoint: UnitPoint(x: 0.2, y: 0),
+            endPoint: UnitPoint(x: 0.8, y: 1)
+        )
     }
 
-    private var footer: some View {
-        HStack(spacing: 4) {
-            Button(action: onWriteInstead) {
-                Label("Write a message", systemImage: "keyboard")
+    private func optionsGroup(rows: [(offset: Int, element: RequestOption)], hasOther: Bool) -> some View {
+        MiniGroup {
+            ForEach(rows, id: \.offset) { index, option in
+                OptionRow(
+                    option: option,
+                    marker: index < markable ? marker : nil,
+                    checked: request.checkedIndices.contains(index),
+                    enabled: active
+                ) { pick(option.label) }
             }
-            .disabled(waiting)
-            Spacer(minLength: 8)
-            if isStreaming {
-                Button("Stop", role: .destructive, action: onStop)
-                    .tint(.red)
-                    .disabled(!enabled)
-            }
-            if request.kind == .select && !request.isApproval {
-                Button("Cancel") {
-                    if request.isAskQuestion { confirmCancel = true } else { onRespond(request, nil) }
+            if hasOther {
+                Button { pick(PendingRequest.other) } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 15, weight: .regular))
+                            .frame(width: 24)
+                        Text("Other\u{2026}")
+                            .font(Mini.font(15))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .foregroundStyle(Mini.ink(0.7))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 15)
+                    .contentShape(.rect)
                 }
+                .buttonStyle(.plain)
                 .disabled(!active)
             }
         }
-        .buttonStyle(.borderless)
-        .controlSize(.regular)
-        .padding(.vertical, 6)
-    }
-}
-
-// MARK: - Header
-
-private struct PanelHeader: View {
-    let request: PendingRequest
-    let total: Int
-    let waiting: Bool
-
-    var body: some View {
-        let tint: Color = request.isApproval ? Oms.Status.warn : Color.accentColor
-        HStack(spacing: 8) {
-            Image(systemName: symbol)
-                .font(.body.weight(.semibold))
-                .foregroundStyle(tint)
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(tint)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if waiting {
-                ProgressView().controlSize(.small)
-            } else if total > 1 {
-                Text("1 of \(total)")
-                    .font(.caption.weight(.medium))
-                    .monospacedDigit()
-                    .contentTransition(.numericText())
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 3)
-                    .background(.fill.tertiary, in: .capsule)
-            }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
     }
 
-    private var symbol: String {
-        if request.isApproval { return "exclamationmark.shield" }
-        if request.kind == .editor { return "square.and.pencil" }
-        return "questionmark.circle"
-    }
-
-    private var title: String {
-        if request.isApproval { return "Approval needed" }
-        if request.kind == .editor { return "Your answer" }
-        if request.isAskQuestion { return "Question" }
-        return "Choose an option"
-    }
-}
-
-// MARK: - Approval
-
-private struct ApprovalBody: View {
-    let request: PendingRequest
-    let enabled: Bool
-    let onPick: (String) -> Void
-
-    var body: some View {
-        let rawTool = request.approvalTool ?? ""
-        let tool = rawTool.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "tool" : rawTool
-        let detail: String = {
-            guard let newline = request.title.firstIndex(of: "\n") else { return "" }
-            return String(request.title[request.title.index(after: newline)...])
-                .trimmingCharacters(in: CharacterSet(charactersIn: "\n"))
-        }()
-        Text("Allow \(Text(tool).monospaced().fontWeight(.semibold))?")
-            .font(.title3)
-        if !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            // Wrapped, not side-scrolling: commands must be readable before approving them.
-            ScrollView {
-                Text(cleanTerminalText(detail))
-                    .font(Oms.monoSmall)
-                    .lineSpacing(2)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .frame(maxHeight: 180)
-            .fixedSize(horizontal: false, vertical: true)
-            .background(.fill.tertiary, in: .rect(cornerRadius: 12))
-        }
-        let approve = request.approveOnceLabel
-        let deny = request.denyLabel
-        let others = request.options.map(\.label).filter { $0 != approve && $0 != deny }
-        HStack(spacing: 8) {
-            if let deny {
-                Button(role: .destructive) { onPick(deny) } label: {
-                    Label(deny, systemImage: "xmark")
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glass)
-                .tint(.red)
-            }
-            if let approve {
-                Button { onPick(approve) } label: {
-                    Label(approve, systemImage: "checkmark")
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glassProminent)
-            }
-        }
-        .buttonBorderShape(.capsule)
-        .controlSize(.regular)
-        .disabled(!enabled)
-        if !others.isEmpty {
-            HStack(spacing: 16) {
-                ForEach(others, id: \.self) { label in
-                    Button(label) { onPick(label) }
-                        .font(.footnote.weight(.medium))
-                        .lineLimit(1)
-                        .buttonStyle(.borderless)
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .disabled(!enabled)
-        }
-    }
-}
-
-// MARK: - Select
-
-private struct SelectBody: View {
-    let request: PendingRequest
-    let enabled: Bool
-    let onRespond: (PendingRequest, String?) -> Void
-
-    var body: some View {
-        let marker = request.selectionMarker
-        let markable = marker == nil ? 0 : min(max(request.markableCount, 0), request.options.count)
-        let indexed = Array(request.options.enumerated())
-        let isAction = { (index: Int, label: String) -> Bool in
-            sentinels.contains(label) || (marker != nil && index >= markable)
-        }
-        let rows = indexed.filter { !isAction($0.offset, $0.element.label) }
-        let actions = indexed.filter { isAction($0.offset, $0.element.label) }
-
-        Text(request.title)
-            .font(.headline)
-            .fixedSize(horizontal: false, vertical: true)
-        if marker == "checkbox" {
-            Text("Tap options to toggle them, then continue.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        }
-        if !rows.isEmpty {
-            VStack(spacing: 2) {
-                ForEach(rows, id: \.offset) { index, option in
-                    OptionRow(
-                        option: option,
-                        marker: index < markable ? marker : nil,
-                        checked: request.checkedIndices.contains(index),
-                        highlighted: marker != "checkbox" && index == request.initialIndex && request.checkedIndices.isEmpty,
-                        enabled: enabled
-                    ) {
-                        onRespond(request, option.label)
-                    }
-                }
-            }
-        }
-        if !actions.isEmpty {
-            SentinelFlowLayout(spacing: 8) {
-                ForEach(actions, id: \.offset) { _, option in
-                    SentinelButton(label: option.label, enabled: enabled) {
-                        onRespond(request, option.label)
-                    }
-                }
-            }
-        }
+    private func pick(_ label: String) {
+        pickTick += 1
+        onRespond(request, label)
     }
 }
 
@@ -326,234 +373,55 @@ private struct OptionRow: View {
     let option: RequestOption
     let marker: String?
     let checked: Bool
-    let highlighted: Bool
     let enabled: Bool
     let onClick: () -> Void
 
     var body: some View {
         Button(action: onClick) {
             HStack(spacing: 12) {
-                if let symbol = markerSymbol {
-                    Image(systemName: symbol)
-                        .font(.title3)
-                        .foregroundStyle(checked ? Color.accentColor : Color.secondary)
-                        .contentTransition(.symbolEffect(.replace))
-                        .accessibilityHidden(true)
+                if marker != nil {
+                    ZStack {
+                        if checked {
+                            Circle().fill(Mini.solid)
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 11, weight: .heavy))
+                                .foregroundStyle(Mini.onSolid)
+                        } else {
+                            Circle().strokeBorder(Mini.ink(0.35), lineWidth: 1.5)
+                        }
+                    }
+                    .frame(width: 24, height: 24)
+                    .animation(.snappy(duration: 0.18), value: checked)
+                    .accessibilityHidden(true)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(option.label)
-                        .font(.body)
+                        .font(Mini.font(15, .medium))
                         .foregroundStyle(.primary)
                     if let description = option.description,
                        !description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         Text(description)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .font(Mini.font(12.5))
+                            .foregroundStyle(Mini.ink(0.5))
                     }
                 }
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                if marker == nil {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Mini.ink(0.3))
+                }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .frame(minHeight: 44)
-            .background(
-                highlighted ? Color.accentColor.opacity(0.14) : Color.clear,
-                in: .rect(cornerRadius: 14)
-            )
-            .contentShape(.rect(cornerRadius: 14))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 13)
+            .frame(minHeight: 56)
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.5)
+        .opacity(enabled ? 1 : 0.55)
         .accessibilityAddTraits(marker != nil && checked ? .isSelected : [])
         .accessibilityValue(marker == "checkbox" ? (checked ? "Checked" : "Unchecked") : "")
-    }
-
-    private var markerSymbol: String? {
-        switch marker {
-        case "radio": return checked ? "inset.filled.circle" : "circle"
-        case "checkbox": return checked ? "checkmark.circle.fill" : "circle"
-        default: return nil
-        }
-    }
-}
-
-private struct SentinelButton: View {
-    let label: String
-    let enabled: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Group {
-            switch label {
-            case PendingRequest.next:
-                Button(label, action: action).buttonStyle(.glassProminent)
-            case PendingRequest.other:
-                Button(action: action) { Label(label, systemImage: "square.and.pencil") }
-                    .buttonStyle(.glass)
-            case PendingRequest.chat:
-                Button(action: action) { Label(label, systemImage: "bubble.left.and.bubble.right") }
-                    .buttonStyle(.borderless)
-                    .padding(.horizontal, 6)
-            default:
-                Button(action: action) { Text(label).lineLimit(2) }
-                    .buttonStyle(.glass)
-            }
-        }
-        .controlSize(.regular)
-        .disabled(!enabled)
-    }
-}
-
-/// Wraps its children onto new rows, like Compose's `FlowRow`.
-private struct SentinelFlowLayout: Layout {
-    var spacing: CGFloat = 8
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let rows = arrange(maxWidth: proposal.width ?? .infinity, subviews: subviews)
-        let height = rows.map(\.height).reduce(0, +) + spacing * CGFloat(max(rows.count - 1, 0))
-        let width = rows.map(\.width).max() ?? 0
-        return CGSize(width: proposal.width ?? width, height: height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let rows = arrange(maxWidth: bounds.width, subviews: subviews)
-        var y = bounds.minY
-        for row in rows {
-            var x = bounds.minX
-            for index in row.indices {
-                let size = subviews[index].sizeThatFits(.unspecified)
-                let fitted = CGSize(width: min(size.width, bounds.width), height: size.height)
-                subviews[index].place(
-                    at: CGPoint(x: x, y: y + (row.height - fitted.height) / 2),
-                    proposal: ProposedViewSize(fitted)
-                )
-                x += fitted.width + spacing
-            }
-            y += row.height + spacing
-        }
-    }
-
-    private struct Row {
-        var indices: [Int] = []
-        var width: CGFloat = 0
-        var height: CGFloat = 0
-    }
-
-    private func arrange(maxWidth: CGFloat, subviews: Subviews) -> [Row] {
-        var rows: [Row] = []
-        var current = Row()
-        for index in subviews.indices {
-            let size = subviews[index].sizeThatFits(.unspecified)
-            let width = min(size.width, maxWidth)
-            let needed = current.indices.isEmpty ? width : current.width + spacing + width
-            if !current.indices.isEmpty && needed > maxWidth {
-                rows.append(current)
-                current = Row()
-            }
-            current.width = current.indices.isEmpty ? width : current.width + spacing + width
-            current.height = max(current.height, size.height)
-            current.indices.append(index)
-        }
-        if !current.indices.isEmpty { rows.append(current) }
-        return rows
-    }
-}
-
-// MARK: - Editor
-
-private struct EditorBody: View {
-    let request: PendingRequest
-    let enabled: Bool
-    let onRespond: (PendingRequest, String?) -> Void
-
-    @State private var text: String
-    @FocusState private var focused: Bool
-
-    init(request: PendingRequest, enabled: Bool, onRespond: @escaping (PendingRequest, String?) -> Void) {
-        self.request = request
-        self.enabled = enabled
-        self.onRespond = onRespond
-        _text = State(initialValue: request.prefill ?? "")
-    }
-
-    var body: some View {
-        Text(request.title)
-            .font(.headline)
-            .fixedSize(horizontal: false, vertical: true)
-        TextField("Type your answer", text: $text, axis: .vertical)
-            .lineLimit(3...8)
-            .font(Oms.body)
-            .textInputAutocapitalization(.sentences)
-            .focused($focused)
-            .disabled(!enabled)
-            .padding(12)
-            .background(.fill.tertiary, in: .rect(cornerRadius: 16))
-        HStack(spacing: 8) {
-            Spacer()
-            Button("Cancel") { onRespond(request, nil) }
-                .buttonStyle(.glass)
-            Button("Submit") {
-                focused = false
-                onRespond(request, text)
-            }
-            .buttonStyle(.glassProminent)
-        }
-        .controlSize(.regular)
-        .disabled(!enabled)
-    }
-}
-
-// MARK: - Previews
-
-private struct PanelPreviewFrame<Content: View>: View {
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        OmsTheme {
-            ZStack(alignment: .bottom) {
-                LinearGradient(colors: [.blue.opacity(0.25), .teal.opacity(0.2)], startPoint: .top, endPoint: .bottom)
-                    .ignoresSafeArea()
-                content
-            }
-        }
-    }
-}
-
-#Preview("Panel · approval") {
-    PanelPreviewFrame {
-        PendingPanel(
-            request: sampleApprovalRequest(), total: 2, enabled: true, waiting: false, isStreaming: true,
-            onRespond: { _, _ in }, onStop: {}, onWriteInstead: {}
-        )
-    }
-}
-
-#Preview("Panel · ask multi-select") {
-    PanelPreviewFrame {
-        PendingPanel(
-            request: sampleAskMultiSelect(), total: 1, enabled: true, waiting: false, isStreaming: true,
-            onRespond: { _, _ in }, onStop: {}, onWriteInstead: {}
-        )
-    }
-}
-
-#Preview("Panel · ask single-select · dark") {
-    PanelPreviewFrame {
-        PendingPanel(
-            request: sampleAskSingleSelect(), total: 1, enabled: true, waiting: false, isStreaming: false,
-            onRespond: { _, _ in }, onStop: {}, onWriteInstead: {}
-        )
-    }
-    .preferredColorScheme(.dark)
-}
-
-#Preview("Panel · editor") {
-    PanelPreviewFrame {
-        PendingPanel(
-            request: sampleEditorRequest(), total: 1, enabled: true, waiting: false, isStreaming: false,
-            onRespond: { _, _ in }, onStop: {}, onWriteInstead: {}
-        )
     }
 }

@@ -2,13 +2,22 @@ import OmsProtocol
 import SwiftUI
 
 /*
- * Prompt composer (port of Composer.kt): one floating Liquid Glass capsule (Messages-style) holding
- * the `/` commands button, the multi-line field and a single trailing send / stop button that morphs.
+ * The composer of the Minimal glass design: an optional row of chips ("@explore ×",
+ * "Answering oms ×", "queued ×2") above one glass pill (height 58, radius 29) holding a + circle
+ * (commands), the text field and one action circle that morphs between Send (↑), Stop (■) and a
+ * disabled send.
  */
 
-/// What the composer warns about when the user chose to type instead of answering a pending request.
-enum PendingNotice {
-    case approval, question
+/// A small capsule above the composer. `onClear` adds a × that clears it; `onTap` makes it a button.
+struct ComposerChip: Identifiable, Equatable {
+    let id: String
+    let title: String
+    var hasClear = false
+    var emphasized = false
+
+    static func == (lhs: ComposerChip, rhs: ComposerChip) -> Bool {
+        lhs.id == rhs.id && lhs.title == rhs.title && lhs.hasClear == rhs.hasClear && lhs.emphasized == rhs.emphasized
+    }
 }
 
 struct Composer: View {
@@ -17,17 +26,20 @@ struct Composer: View {
     let canSend: Bool
     let isStreaming: Bool
     let isAborting: Bool
-    let queuedCount: Int
-    let pendingNotice: PendingNotice?
-    let onBackToRequest: () -> Void
+    let placeholder: String
+    let chips: [ComposerChip]
+    let onChip: (ComposerChip) -> Void
+    let onClearChip: (ComposerChip) -> Void
     let onSend: () -> Void
     let onStop: () -> Void
+    /// Bumped by the parent to put the cursor in the field (answer mode, "Message @id").
+    var focusRequest: Int = 0
     /// Completions for a `/` draft; empty when none apply.
     var suggestions: [SlashSuggestion] = []
     var onPickSuggestion: (SlashSuggestion) -> Void = { _ in }
     /// The draft is a `/` command but the host cannot run commands from guests.
     var commandsUnsupported: Bool = false
-    /// Shows the `/` button that opens the command palette.
+    /// Shows the + button that opens the command sheet.
     var onOpenCommands: (() -> Void)? = nil
     /// The draft runs as a command when sent.
     var isCommand: Bool = false
@@ -44,11 +56,13 @@ struct Composer: View {
         canSend: Bool,
         isStreaming: Bool,
         isAborting: Bool,
-        queuedCount: Int,
-        pendingNotice: PendingNotice?,
-        onBackToRequest: @escaping () -> Void,
+        placeholder: String,
+        chips: [ComposerChip],
+        onChip: @escaping (ComposerChip) -> Void,
+        onClearChip: @escaping (ComposerChip) -> Void,
         onSend: @escaping () -> Void,
         onStop: @escaping () -> Void,
+        focusRequest: Int = 0,
         suggestions: [SlashSuggestion] = [],
         onPickSuggestion: @escaping (SlashSuggestion) -> Void = { _ in },
         commandsUnsupported: Bool = false,
@@ -63,11 +77,13 @@ struct Composer: View {
         self.canSend = canSend
         self.isStreaming = isStreaming
         self.isAborting = isAborting
-        self.queuedCount = queuedCount
-        self.pendingNotice = pendingNotice
-        self.onBackToRequest = onBackToRequest
+        self.placeholder = placeholder
+        self.chips = chips
+        self.onChip = onChip
+        self.onClearChip = onClearChip
         self.onSend = onSend
         self.onStop = onStop
+        self.focusRequest = focusRequest
         self.suggestions = suggestions
         self.onPickSuggestion = onPickSuggestion
         self.commandsUnsupported = commandsUnsupported
@@ -80,13 +96,12 @@ struct Composer: View {
 
     private var hasText: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
-    /// What the single trailing button inside the capsule does.
     private enum ActionMode: Equatable {
-        case idle, send, run, stop
+        case idle, send, stop
     }
 
     private var mode: ActionMode {
-        if hasText { return isCommand ? .run : .send }
+        if hasText { return .send }
         return isStreaming ? .stop : .idle
     }
 
@@ -96,79 +111,84 @@ struct Composer: View {
                 CommandRunCard(run: run, onDismiss: onDismissRun, onCancel: onCancelRun)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            if let pendingNotice {
-                PendingWarning(notice: pendingNotice, onBackToRequest: onBackToRequest)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
             if !suggestions.isEmpty {
                 SlashSuggestionList(suggestions: suggestions, onPick: onPickSuggestion)
             } else if commandsUnsupported {
                 CommandsUnsupportedHint()
             }
-            if queuedCount > 0 {
-                QueuedBadge(count: queuedCount)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding(.horizontal, 4)
-                    .transition(.opacity)
+            if !chips.isEmpty {
+                chipRow
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            inputRow
+            pill
         }
         .padding(.horizontal, 12)
         .padding(.top, 6)
-        .padding(.bottom, 6)
-        .animation(.smooth(duration: 0.25), value: queuedCount > 0)
+        .padding(.bottom, 4)
+        .animation(.smooth(duration: 0.25), value: chips)
         .animation(.smooth(duration: 0.25), value: run?.id)
-        .animation(.smooth(duration: 0.25), value: pendingNotice)
         .appHaptic(.impact(weight: .light), trigger: sendTick)
+        .onChange(of: focusRequest) { focused = true }
     }
 
-    /// One Messages-style glass capsule: `/` button, the field, and the send / stop button.
-    private var inputRow: some View {
-        HStack(alignment: .bottom, spacing: 6) {
+    private var chipRow: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 6) {
+                ForEach(chips) { chip in
+                    ChipView(chip: chip, onTap: { onChip(chip) }, onClear: { onClearChip(chip) })
+                }
+            }
+            .padding(.horizontal, 2)
+        }
+        .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+    }
+
+    private var pill: some View {
+        HStack(alignment: .bottom, spacing: 4) {
             if let onOpenCommands {
                 Button(action: onOpenCommands) {
-                    Text("/")
-                        .font(.system(.subheadline, design: .monospaced).weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 28)
-                        .background(.fill.tertiary, in: .circle)
+                    Image(systemName: "plus")
+                        .font(.system(size: 18, weight: .regular))
+                        .foregroundStyle(Mini.ink(0.8))
+                        .frame(width: 44, height: 44)
                         .contentShape(.circle)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.press(0.9))
                 .disabled(!canSend)
-                .padding(.bottom, 2)
                 .accessibilityLabel("Commands")
             }
             TextField(placeholder, text: $text, axis: .vertical)
-                .font(isCommand ? Oms.mono : .body)
+                .font(isCommand ? Mini.mono(15) : Mini.font(16))
                 .lineLimit(1...6)
                 .textInputAutocapitalization(isCommand ? .never : .sentences)
                 .autocorrectionDisabled(isCommand)
                 .focused($focused)
-                .padding(.vertical, 6)
+                .padding(.vertical, 11)
+                .padding(.leading, onOpenCommands == nil ? 12 : 0)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if isStreaming && hasText {
-                // Sending steers the running turn; stop stays one tap away.
-                stopButton(size: 28)
-                    .padding(.bottom, 2)
-                    .transition(.scale(scale: 0.5).combined(with: .opacity))
-            }
             actionButton
         }
-        .padding(.leading, onOpenCommands == nil ? 14 : 6)
-        .padding(.trailing, 6)
-        .padding(.vertical, 6)
-        .frame(minHeight: 44)
-        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 22))
+        .padding(.horizontal, 7)
+        .padding(.vertical, 7)
+        .frame(minHeight: 58)
+        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 29, style: .continuous))
         .animation(.snappy(duration: 0.2), value: mode)
-        .animation(.snappy(duration: 0.2), value: isStreaming && hasText)
     }
 
     private var actionButton: some View {
         let mode = self.mode
+        let enabled: Bool = {
+            switch mode {
+            case .send: return canSend
+            case .stop: return canSend && !isAborting
+            case .idle: return false
+            }
+        }()
+        let solid = mode != .idle && (enabled || (mode == .stop && isAborting))
         return Button {
             switch mode {
-            case .send, .run:
+            case .send:
                 sendTick += 1
                 onSend()
             case .stop:
@@ -178,146 +198,76 @@ struct Composer: View {
             }
         } label: {
             ZStack {
-                Circle().fill(actionFill(mode))
-                Image(systemName: actionSymbol(mode))
-                    .font(.system(size: mode == .stop ? 12 : 15, weight: .bold))
-                    .foregroundStyle(actionGlyph(mode))
-                    .contentTransition(.symbolEffect(.replace))
-                    .opacity(mode == .stop && isAborting ? 0 : 1)
-                if mode == .stop && isAborting {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .tint(.red)
+                Circle().fill(solid ? Mini.solid : Mini.ink(0.08))
+                switch mode {
+                case .stop:
+                    if isAborting {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(Mini.onSolid)
+                    } else {
+                        RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                            .fill(Mini.onSolid)
+                            .frame(width: 13, height: 13)
+                            .transition(.scale.combined(with: .opacity))
+                    }
+                case .send, .idle:
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(solid ? Mini.onSolid : Mini.ink(0.3))
+                        .transition(.scale.combined(with: .opacity))
                 }
             }
-            .frame(width: 32, height: 32)
+            .frame(width: 44, height: 44)
             .contentShape(.circle)
         }
-        .buttonStyle(.plain)
-        .disabled(actionDisabled(mode))
+        .buttonStyle(.press(0.92))
+        .disabled(!enabled)
         .accessibilityLabel(actionLabel(mode))
-    }
-
-    private func stopButton(size: CGFloat) -> some View {
-        Button(action: onStop) {
-            ZStack {
-                Circle().fill(Color.red.opacity(0.18))
-                if isAborting {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .tint(.red)
-                } else {
-                    Image(systemName: "stop.fill")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(Color.red)
-                }
-            }
-            .frame(width: size, height: size)
-            .contentShape(.circle)
-        }
-        .buttonStyle(.plain)
-        .disabled(!canSend || isAborting)
-        .accessibilityLabel("Stop agent")
-    }
-
-    private func actionSymbol(_ mode: ActionMode) -> String {
-        switch mode {
-        case .idle, .send: return "arrow.up"
-        case .run: return "play.fill"
-        case .stop: return "stop.fill"
-        }
-    }
-
-    private func actionFill(_ mode: ActionMode) -> Color {
-        switch mode {
-        case .send, .run: return canSend ? Color.accentColor : Color(.tertiarySystemFill)
-        case .stop: return Color.red.opacity(0.18)
-        case .idle: return Color(.tertiarySystemFill)
-        }
-    }
-
-    private func actionGlyph(_ mode: ActionMode) -> Color {
-        switch mode {
-        case .send, .run: return canSend ? Color.white : Color(.tertiaryLabel)
-        case .stop: return Color.red
-        case .idle: return Color(.tertiaryLabel)
-        }
-    }
-
-    private func actionDisabled(_ mode: ActionMode) -> Bool {
-        switch mode {
-        case .send, .run: return !canSend
-        case .stop: return !canSend || isAborting
-        case .idle: return true
-        }
     }
 
     private func actionLabel(_ mode: ActionMode) -> String {
         switch mode {
-        case .run: return "Run command"
         case .stop: return "Stop agent"
-        case .send, .idle: return isStreaming ? "Steer agent" : "Send"
-        }
-    }
-
-    private var placeholder: String {
-        switch phase {
-        case .connecting: return "Connecting…"
-        case .reconnecting: return "Reconnecting…"
-        case .ended, .failed: return "Disconnected"
-        case .live: return isStreaming ? "Steer the agent…" : "Message oms…"
+        case .send: return isCommand ? "Run command" : (isStreaming ? "Steer agent" : "Send")
+        case .idle: return "Send"
         }
     }
 }
 
-private struct PendingWarning: View {
-    let notice: PendingNotice
-    let onBackToRequest: () -> Void
+private struct ChipView: View {
+    let chip: ComposerChip
+    let onTap: () -> Void
+    let onClear: () -> Void
 
     var body: some View {
-        let approval = notice == .approval
-        HStack(spacing: 10) {
-            Image(systemName: approval ? "exclamationmark.triangle.fill" : "info.circle.fill")
-                .font(.body)
-                .foregroundStyle(approval ? Color.red : Color.accentColor)
-            Text(
-                approval
-                    ? "Sending a message denies the pending approval."
-                    : "The question stays open; your message is delivered after it is answered."
-            )
-            .font(.footnote)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Button(approval ? "Review" : "Answer", action: onBackToRequest)
-                .buttonStyle(.glass)
-                .controlSize(.small)
+        HStack(spacing: 6) {
+            Button(action: onTap) {
+                Text(chip.title)
+                    .font(Mini.font(12.5, .medium))
+                    .lineLimit(1)
+                    .foregroundStyle(chip.emphasized ? Mini.onSolid : Color.primary)
+            }
+            .buttonStyle(.plain)
+            if chip.hasClear {
+                Button(action: onClear) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(chip.emphasized ? Mini.onSolid.opacity(0.7) : Mini.ink(0.6))
+                        .frame(width: 18, height: 18)
+                        .contentShape(.circle)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear \(chip.title)")
+            }
         }
-        .padding(.leading, 14)
-        .padding(.trailing, 8)
-        .padding(.vertical, 8)
-        .glassEffect(
-            .regular.tint(approval ? Color.red.opacity(0.18) : Color.accentColor.opacity(0.12)),
-            in: .rect(cornerRadius: 20)
-        )
-    }
-}
-
-struct QueuedBadge: View {
-    let count: Int
-
-    init(count: Int) {
-        self.count = count
-    }
-
-    var body: some View {
-        Text("queued ×\(count)")
-            .font(.caption.weight(.semibold))
-            .monospacedDigit()
-            .contentTransition(.numericText(value: Double(count)))
-            .foregroundStyle(.teal)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .glassEffect(.regular.tint(Color.teal.opacity(0.2)), in: .capsule)
-            .animation(.snappy, value: count)
+        .padding(.leading, 12)
+        .padding(.trailing, chip.hasClear ? 6 : 12)
+        .frame(height: 30)
+        .background(chip.emphasized ? AnyShapeStyle(Mini.solid) : AnyShapeStyle(Mini.ink(0.12)), in: .capsule)
+        .overlay {
+            Capsule().strokeBorder(Mini.ink(chip.emphasized ? 0 : 0.18), lineWidth: 1)
+        }
     }
 }
 
@@ -326,23 +276,23 @@ struct ReadOnlyFooter: View {
     init() {}
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Image(systemName: "eye")
-                .font(.title3)
-                .foregroundStyle(.secondary)
-            VStack(alignment: .leading, spacing: 2) {
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(Mini.ink(0.6))
+            VStack(alignment: .leading, spacing: 1) {
                 Text("View only")
-                    .font(.subheadline.weight(.semibold))
-                Text("You can follow along, but this link can't send prompts or answer requests.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .font(Mini.font(14.5, .semibold))
+                Text("This link can follow along but can't send prompts.")
+                    .font(Mini.font(12.5))
+                    .foregroundStyle(Mini.ink(0.55))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-        .glassEffect(.regular, in: .rect(cornerRadius: 24))
+        .padding(.horizontal, 18)
+        .frame(minHeight: 58)
+        .glassEffect(.regular, in: .rect(cornerRadius: 29, style: .continuous))
         .padding(.horizontal, 12)
-        .padding(.bottom, 8)
+        .padding(.bottom, 4)
     }
 }

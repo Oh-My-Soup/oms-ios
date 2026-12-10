@@ -86,18 +86,18 @@ struct SlashSuggestionList: View {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
                                 Text(suggestion.label)
-                                    .font(Oms.mono.weight(.semibold))
-                                    .foregroundStyle(Color.accentColor)
+                                    .font(Mini.mono(14, .semibold))
+                                    .foregroundStyle(.primary)
                                 if let hint = suggestion.hint, !isBlank(hint) {
                                     Text(hint)
-                                        .font(Oms.monoSmall)
-                                        .foregroundStyle(.secondary)
+                                        .font(Mini.mono(12))
+                                        .foregroundStyle(Mini.ink(0.5))
                                 }
                             }
                             if let description = suggestion.description, !isBlank(description) {
                                 Text(description)
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
+                                    .font(Mini.font(13))
+                                    .foregroundStyle(Mini.ink(0.55))
                                     .lineLimit(2)
                                     .multilineTextAlignment(.leading)
                             }
@@ -115,7 +115,7 @@ struct SlashSuggestionList: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .frame(maxHeight: min(contentHeight, 260))
-        .glassEffect(.regular, in: .rect(cornerRadius: 20))
+        .glassEffect(.regular, in: .rect(cornerRadius: 22, style: .continuous))
     }
 }
 
@@ -126,17 +126,17 @@ struct CommandsUnsupportedHint: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "info.circle")
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(Mini.ink(0.6))
             Text(
                 "This oms can't run commands from the phone, so this is sent to the model as a message. " +
                     "Update oms on the computer to use commands."
             )
-            .font(.footnote)
+            .font(Mini.font(13))
             .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .glassEffect(.regular, in: .rect(cornerRadius: 20))
+        .glassEffect(.regular, in: .rect(cornerRadius: 22, style: .continuous))
     }
 }
 
@@ -168,45 +168,39 @@ struct CommandPaletteSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Group {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                MiniSheetHeader(title: "Commands", onDone: { dismiss() })
+                    .padding(.horizontal, -4)
+                MiniSearchField(prompt: "Search commands", text: $query)
+                    .padding(.horizontal, 16)
                 if commands == nil {
                     ProgressView()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 40)
+                } else if filtered.isEmpty {
+                    Text("No command matches \u{201C}\(query)\u{201D}.")
+                        .font(Mini.font(14))
+                        .foregroundStyle(Mini.ink(0.5))
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 8)
                 } else {
-                    List {
+                    MiniGroup {
                         ForEach(filtered) { command in
                             Button { onPick(command) } label: {
                                 CommandRow(command: command)
                             }
                             .buttonStyle(.plain)
                         }
-                        if filtered.isEmpty {
-                            Text("No command matches \"\(query)\".")
-                                .foregroundStyle(.secondary)
-                                .padding(.vertical, 12)
-                                .listRowBackground(Color.clear)
-                        }
                     }
-                    .listStyle(.insetGrouped)
-                    .searchable(
-                        text: $query,
-                        placement: .navigationBarDrawer(displayMode: .always),
-                        prompt: "Search commands"
-                    )
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                    .padding(.horizontal, 16)
                 }
             }
-            .navigationTitle("Commands")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Close", systemImage: "xmark") { dismiss() }
-                }
-            }
+            .padding(.bottom, 24)
         }
-        .presentationDetents([.large])
+        .scrollDismissesKeyboard(.interactively)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 }
 
@@ -217,38 +211,73 @@ private struct CommandRow: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Text("/\(command.name)")
-                    .font(Oms.mono.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .font(Mini.mono(14, .semibold))
+                    .foregroundStyle(.primary)
                 if let hint = command.hint {
                     Text(hint)
-                        .font(Oms.monoSmall)
-                        .foregroundStyle(.secondary)
+                        .font(Mini.mono(12))
+                        .foregroundStyle(Mini.ink(0.45))
+                        .lineLimit(1)
                 }
+                Spacer(minLength: 4)
                 if command.source != "builtin" { SourceTag(text: command.source) }
             }
             if let description = command.description, !isBlank(description) {
                 Text(description)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .font(Mini.font(13))
+                    .foregroundStyle(Mini.ink(0.55))
                     .lineLimit(2)
+                    .multilineTextAlignment(.leading)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 2)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
         .contentShape(.rect)
     }
 }
 
+/// Mono tag: a command's source, or a model role (`smol`, `default`, `slow`).
 private struct SourceTag: View {
     let text: String
+    var inverted = false
 
     var body: some View {
         Text(text)
-            .font(.caption2.weight(.medium))
-            .foregroundStyle(Oms.onTertiaryContainer)
+            .font(Mini.mono(10, .semibold))
+            .foregroundStyle(inverted ? Mini.onSolid : Mini.ink(0.75))
             .padding(.horizontal, 6)
-            .padding(.vertical, 1)
-            .background(Oms.tertiaryContainer, in: .capsule)
+            .padding(.vertical, 2)
+            .background(inverted ? AnyShapeStyle(Mini.solid) : AnyShapeStyle(Mini.ink(0.12)), in: .rect(cornerRadius: 6))
+    }
+}
+
+/// Search field of the sheets (height 40, radius 14).
+struct MiniSearchField: View {
+    let prompt: String
+    @Binding var text: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(Mini.ink(0.45))
+            TextField(prompt, text: $text)
+                .font(Mini.font(15))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            if !text.isEmpty {
+                Button { text = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(Mini.ink(0.35))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 40)
+        .background(Mini.ink(0.08), in: .rect(cornerRadius: 14, style: .continuous))
     }
 }
 
@@ -288,14 +317,14 @@ struct CommandRunCard: View {
                     ProgressView().controlSize(.small)
                 case .done:
                     Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(Oms.Status.live)
+                        .foregroundStyle(Mini.live)
                         .symbolEffect(.bounce, value: run.status)
                 case .failed:
                     Image(systemName: "exclamationmark.circle.fill")
-                        .foregroundStyle(.red)
+                        .foregroundStyle(Mini.diffDel)
                 }
                 Text(run.label)
-                    .font(Oms.mono.weight(.semibold))
+                    .font(Mini.mono(13.5, .semibold))
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -318,8 +347,8 @@ struct CommandRunCard: View {
                 let report = text.contains("\n")
                 ScrollView(report ? [.vertical, .horizontal] : .vertical) {
                     Text(text)
-                        .font(Oms.monoSmall)
-                        .foregroundStyle(failed ? Color.red : Color.primary)
+                        .font(Mini.mono(12))
+                        .foregroundStyle(failed ? Mini.diffDel : Mini.ink(0.85))
                         .fixedSize(horizontal: report, vertical: true)
                         .frame(maxWidth: report ? nil : CGFloat.infinity, alignment: .leading)
                         .textSelection(.enabled)
@@ -340,7 +369,7 @@ struct CommandRunCard: View {
         .padding(.trailing, 6)
         .padding(.top, 4)
         .padding(.bottom, 10)
-        .glassEffect(failed ? Glass.regular.tint(Color.red.opacity(0.25)) : Glass.regular, in: .rect(cornerRadius: 20))
+        .glassEffect(.regular, in: .rect(cornerRadius: 22, style: .continuous))
         .onChange(of: run.id) { expanded = false }
         .task(id: QuietKey(id: run.id, quiet: quiet)) {
             guard quiet else { return }
@@ -356,7 +385,7 @@ struct CommandRunCard: View {
 /// Pause after the last keystroke before sending a model search to the host.
 private let modelSearchDebounce: Duration = .milliseconds(200)
 
-/// Sheet content: the host's models (roles, enabled, per provider) and the thinking level.
+/// Sheet content: thinking level, then the host's models (roles, enabled, the rest per provider).
 /// Without the picker (`supported` false), the host may still take `/switch` and `/effort` typed as commands.
 struct ModelSheet: View {
     let supported: Bool
@@ -403,24 +432,19 @@ struct ModelSheet: View {
         let searchOnHost: Bool
     }
 
-    private var subtitle: String {
-        guard let currentModelName else { return "" }
-        return "Now: \(currentModelName)" + (currentThinking.map { " \u{00B7} thinking \($0)" } ?? "")
-    }
-
     var body: some View {
-        NavigationStack {
-            content
-                .navigationTitle("Model & thinking")
-                .navigationSubtitle(subtitle)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("Close", systemImage: "xmark") { dismiss() }
-                    }
-                }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                MiniSheetHeader(title: "Model", onDone: { dismiss() })
+                    .padding(.horizontal, -4)
+                content
+                    .padding(.horizontal, 16)
+            }
+            .padding(.bottom, 24)
         }
+        .scrollDismissesKeyboard(.interactively)
         .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
         .task { if supported { onLoad() } }
         .task(id: SearchKey(query: query, searchOnHost: catalog?.searchOnHost == true)) {
             guard catalog?.searchOnHost == true else { return }
@@ -433,16 +457,15 @@ struct ModelSheet: View {
     @ViewBuilder
     private var content: some View {
         if !supported {
-            ScrollView {
-                Text(
-                    commandsAvailable
-                        ? "This oms doesn't let the phone switch models or thinking. Update oms on the computer to use this."
-                        : "This oms can't switch models from the phone. Update oms on the computer to use this."
-                )
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(20)
-            }
+            Text(
+                commandsAvailable
+                    ? "This oms doesn't let the phone switch models or thinking. Update oms on the computer to use this."
+                    : "This oms can't switch models from the phone. Update oms on the computer to use this."
+            )
+            .font(Mini.font(14.5))
+            .foregroundStyle(Mini.ink(0.55))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 6)
         } else if let catalog {
             ModelList(
                 catalog: catalog,
@@ -460,7 +483,8 @@ struct ModelSheet: View {
                         .buttonStyle(.glass)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 40)
         }
     }
 }
@@ -491,34 +515,24 @@ private struct ModelList: View {
                 (byKey[role.key]?.name.lowercased().contains(q) ?? false)
         }
         let scoped = catalog.searchOnHost ? [] : matches.filter(\.scoped)
-        let byProvider: [ProviderGroup] = catalog.searchOnHost
-            ? []
-            : Dictionary(grouping: matches, by: \.provider)
-                .sorted { $0.key < $1.key }
-                .map { ProviderGroup(provider: $0.key, models: $0.value) }
+        let rest = catalog.searchOnHost ? [] : matches.filter { !$0.scoped }
+        let byProvider: [ProviderGroup] = Dictionary(grouping: rest, by: \.provider)
+            .sorted { $0.key < $1.key }
+            .map { ProviderGroup(provider: $0.key, models: $0.value) }
 
-        List {
+        VStack(alignment: .leading, spacing: 10) {
             if !catalog.thinkingLevels.isEmpty {
-                Section {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        GlassEffectContainer(spacing: 6) {
-                            HStack(spacing: 6) {
-                                ForEach(catalog.thinkingLevels, id: \.self) { level in
-                                    ThinkingChip(level: level, selected: level == thinking) {
-                                        if level != thinking { onPickThinking(level) }
-                                    }
-                                }
-                            }
-                            .padding(.vertical, 4)
-                        }
-                    }
-                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                } header: {
-                    Label("Thinking", systemImage: "brain")
+                MiniSectionLabel("Thinking")
+                ThinkingSegments(levels: catalog.thinkingLevels, selected: thinking) { level in
+                    if level != thinking { onPickThinking(level) }
                 }
+                .padding(.bottom, 4)
             }
+            MiniSearchField(prompt: "Search", text: $query)
+                .padding(.bottom, 4)
             if !roles.isEmpty {
-                Section("Roles") {
+                MiniSectionLabel("Roles")
+                MiniGroup {
                     ForEach(roles, id: \.role) { role in
                         let model = byKey[role.key] ?? ModelInfo(provider: role.provider, id: role.id, name: role.id, reasoning: false)
                         modelButton(model, role: role.role)
@@ -526,31 +540,31 @@ private struct ModelList: View {
                 }
             }
             if catalog.searchOnHost && !matches.isEmpty {
-                Section(q.isEmpty ? "Models" : "Matches") {
+                MiniSectionLabel(q.isEmpty ? "Models" : "Matches")
+                MiniGroup {
                     ForEach(matches, id: \.key) { model in modelButton(model) }
                 }
             }
             if !scoped.isEmpty {
-                Section("Enabled models") {
+                MiniSectionLabel("Enabled")
+                MiniGroup {
                     ForEach(scoped, id: \.key) { model in modelButton(model) }
                 }
             }
             ForEach(byProvider) { group in
-                Section(group.provider) {
+                MiniSectionLabel(group.provider)
+                MiniGroup {
                     ForEach(group.models, id: \.key) { model in modelButton(model) }
                 }
             }
             if matches.isEmpty && roles.isEmpty {
-                Text(catalog.models.isEmpty ? "The computer reported no available models." : "No model matches \"\(query)\".")
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 12)
-                    .listRowBackground(Color.clear)
+                Text(catalog.models.isEmpty ? "The computer reported no available models." : "No models match")
+                    .font(Mini.font(14))
+                    .foregroundStyle(Mini.ink(0.5))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 8)
             }
         }
-        .listStyle(.insetGrouped)
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search models")
-        .textInputAutocapitalization(.never)
-        .autocorrectionDisabled()
     }
 
     private func modelButton(_ model: ModelInfo, role: String? = nil) -> some View {
@@ -561,20 +575,43 @@ private struct ModelList: View {
     }
 }
 
-private struct ThinkingChip: View {
-    let level: String
-    let selected: Bool
-    let action: () -> Void
+/// The thinking segmented control: track r17 (black 30%), segments h34 r14, selected solid.
+private struct ThinkingSegments: View {
+    let levels: [String]
+    let selected: String?
+    let onPick: (String) -> Void
 
     var body: some View {
-        if selected {
-            Button(level, action: action)
-                .buttonStyle(.glassProminent)
-                .accessibilityAddTraits(.isSelected)
-        } else {
-            Button(level, action: action)
-                .buttonStyle(.glass)
+        HStack(spacing: 0) {
+            ForEach(levels, id: \.self) { level in
+                let isOn = level == selected
+                Button { onPick(level) } label: {
+                    Text(label(level))
+                        .font(Mini.font(13.5, isOn ? .bold : .medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .foregroundStyle(isOn ? Mini.onSolid : Mini.ink(0.7))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 34)
+                        .background {
+                            if isOn {
+                                RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Mini.solid)
+                            }
+                        }
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isOn ? .isSelected : [])
+                .accessibilityLabel("Thinking \(level)")
+            }
         }
+        .padding(3)
+        .background(Color(light: 0x000000, lightAlpha: 0.06, dark: 0x000000, darkAlpha: 0.3), in: .rect(cornerRadius: 17, style: .continuous))
+        .animation(.snappy(duration: 0.2), value: selected)
+    }
+
+    private func label(_ level: String) -> String {
+        levels.count > 5 && level == "medium" ? "med" : level
     }
 }
 
@@ -585,39 +622,40 @@ private struct ModelRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    if let role { SourceTag(text: role) }
-                    Text(model.name)
-                        .fontWeight(current ? .semibold : .regular)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    if model.scoped && role == nil {
-                        Image(systemName: "star.fill")
-                            .font(.caption2)
-                            .foregroundStyle(Oms.tertiary)
-                            .accessibilityLabel("Enabled")
-                    }
-                }
-                let facts = [
-                    model.key,
-                    model.contextWindow.map { "\(formatTokens($0)) ctx" },
-                    model.reasoning ? "thinking" : nil,
-                ].compactMap { $0 }.joined(separator: " \u{00B7} ")
-                Text(facts)
-                    .font(Oms.monoSmall)
-                    .foregroundStyle(.secondary)
+            if let role {
+                SourceTag(text: role, inverted: current)
+                Text(model.name)
+                    .font(Mini.font(15, current ? .semibold : .regular))
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(model.name)
+                        .font(Mini.font(15, current ? .semibold : .regular))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    let facts = [
+                        model.key,
+                        model.contextWindow.map { "\(formatTokens($0)) ctx" },
+                    ].compactMap { $0 }.joined(separator: " \u{00B7} ")
+                    Text(facts)
+                        .font(Mini.mono(10.5))
+                        .foregroundStyle(Mini.ink(0.5))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
             if current {
                 Image(systemName: "checkmark")
-                    .fontWeight(.semibold)
-                    .foregroundStyle(Color.accentColor)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.primary)
                     .accessibilityLabel("Current model")
             }
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, role == nil ? 10 : 13)
         .contentShape(.rect)
     }
 }

@@ -75,7 +75,12 @@ private struct SessionRoute: View {
 /// The in-app demo: sample state, actions do nothing.
 private struct DemoRoute: View {
     let model: AppModel
-    @State private var state = demoUiState()
+    @State private var state: SessionUiState = {
+        var state = demoUiState()
+        // CI screenshot of the question sheet: put the ask question first.
+        if LaunchSwitches.demoSheet == "question" { state.pending.reverse() }
+        return state
+    }()
 
     var body: some View {
         SessionScreen(
