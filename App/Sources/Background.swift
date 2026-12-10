@@ -1,25 +1,21 @@
+import AVFoundation
 import Foundation
 import OmsProtocol
 import UIKit
 
 /**
- * Keeps the live session going after the app leaves the screen, as far as iOS allows
- * (the iOS stand-in for Android's CollabService foreground service).
+ * Keeps live sessions going after the app leaves the screen (the iOS stand-in for Android's
+ * CollabService foreground service).
  *
- * LIMITATION: iOS has no equivalent of a foreground service. A regular app cannot keep a
- * WebSocket open indefinitely in the background: `beginBackgroundTask` buys a short grace period
- * (typically ~30 seconds on current iOS, never guaranteed), after which the app is suspended and
- * the socket goes silent. VoIP/PushKit or `UIBackgroundModes` audio/location would be App Review
- * violations for this use, and a remote push needs a server the relay doesn't have. So:
- * - Approvals and "turn finished" notifications only arrive during that grace period.
- * - When the grace period runs out while the session is still live, a quiet notification tells
- *   the user the connection is paused.
- * - On returning to the foreground the session reconnects at once (`reconnectNow`) instead of
- *   waiting for its backoff timer; the host replays the snapshot, so nothing is lost except the
- *   notifications.
- * - A notification's Approve / Deny action wakes the app briefly; it answers only if the session
- *   still shows that request (it may have been suspended, in which case the request comes back
- *   when the app is opened).
+ * iOS suspends a backgrounded app after a short grace period (~30 s), which silences its
+ * WebSockets. With Settings › Stay Connected on (the default), the app plays silent audio
+ * (mixed with other apps, no Now Playing entry) while at least one session is live; the audio
+ * background mode keeps it running, so approvals, questions and "turn finished" still arrive as
+ * notifications. The audio session stops as soon as no session is live.
+ *
+ * With it off (or if audio can't start), the old behavior applies: `beginBackgroundTask` buys the
+ * grace period, a quiet "Connection paused" notification follows, and sessions reconnect at once
+ * when the app comes back.
  */
 @MainActor
 final class BackgroundKeeper {
@@ -28,6 +24,7 @@ final class BackgroundKeeper {
     private var sessionTask: UIBackgroundTaskIdentifier = .invalid
     private var briefTask: UIBackgroundTaskIdentifier = .invalid
     private var observers: [NSObjectProtocol] = []
+    private let audio = SilentAudio()
 
     private init() {}
 
@@ -45,11 +42,30 @@ final class BackgroundKeeper {
         ) { _ in
             MainActor.assumeIsolated { BackgroundKeeper.shared.willEnterForeground() }
         })
+        observers.append(center.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
+        ) { note in
+            let ended = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt)
+                .flatMap(AVAudioSession.InterruptionType.init(rawValue:)) == .ended
+            MainActor.assumeIsolated { if ended { BackgroundKeeper.shared.audio.restart() } }
+        })
     }
 
-    /// The session ended or was closed: nothing left to keep alive.
+    private var hasLiveSession: Bool { !RemoteHub.shared.liveSessions.isEmpty }
+
+    /// Sessions or the setting changed: start or stop the keep-alive.
+    func refresh() {
+        if hasLiveSession && AppSettings.shared.stayConnected {
+            audio.start()
+        } else {
+            audio.stop()
+        }
+    }
+
+    /// A session ended or was closed.
     func sessionStopped() {
-        endSessionTask()
+        refresh()
+        if !hasLiveSession { endSessionTask() }
     }
 
     /// Keeps the app running for a few seconds so an answer from a notification action is sent.
@@ -68,8 +84,10 @@ final class BackgroundKeeper {
     // MARK: Lifecycle
 
     private func didEnterBackground() {
-        guard let store = RemoteHub.shared.session, !store.isTerminal else { return }
-        store.notifyPending()
+        let live = RemoteHub.shared.liveSessions
+        guard !live.isEmpty else { return }
+        live.forEach { $0.notifyPending() }
+        refresh()
         guard sessionTask == .invalid else { return }
         sessionTask = UIApplication.shared.beginBackgroundTask(withName: "oms-session") {
             MainActor.assumeIsolated { BackgroundKeeper.shared.expired() }
@@ -77,7 +95,8 @@ final class BackgroundKeeper {
     }
 
     private func expired() {
-        if let store = RemoteHub.shared.session, !store.isTerminal {
+        // Audio keeps the app running: nothing is paused.
+        if !audio.isRunning, let store = RemoteHub.shared.liveSessions.first {
             AppNotifications.postBackgroundPaused(sessionTitle: AppNotifications.sessionTitle(store.state))
         }
         endSessionTask()
@@ -86,8 +105,7 @@ final class BackgroundKeeper {
     private func willEnterForeground() {
         endSessionTask()
         AppNotifications.cancelBackgroundPaused()
-        guard let store = RemoteHub.shared.session else { return }
-        if store.session.state.connection.phase == .reconnecting {
+        for store in RemoteHub.shared.liveSessions where store.session.state.connection.phase == .reconnecting {
             store.session.reconnectNow()
         }
     }
@@ -102,5 +120,61 @@ final class BackgroundKeeper {
         guard briefTask != .invalid else { return }
         UIApplication.shared.endBackgroundTask(briefTask)
         briefTask = .invalid
+    }
+}
+
+/// A looping silent buffer on a mixable playback session.
+@MainActor
+private final class SilentAudio {
+    private var engine: AVAudioEngine?
+    private var player: AVAudioPlayerNode?
+
+    var isRunning: Bool { engine?.isRunning == true }
+
+    func start() {
+        if isRunning { return }
+        stop()
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try session.setActive(true)
+            let engine = AVAudioEngine()
+            let player = AVAudioPlayerNode()
+            guard let format = AVAudioFormat(standardFormatWithSampleRate: 22_050, channels: 1),
+                  let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 22_050) else { return }
+            buffer.frameLength = buffer.frameCapacity
+            if let samples = buffer.floatChannelData?[0] {
+                samples.update(repeating: 0, count: Int(buffer.frameLength))
+            }
+            engine.attach(player)
+            engine.connect(player, to: engine.mainMixerNode, format: format)
+            try engine.start()
+            player.scheduleBuffer(buffer, at: nil, options: .loops)
+            player.play()
+            self.engine = engine
+            self.player = player
+        } catch {
+            print("SilentAudio: could not start (\(error.localizedDescription))")
+            stop()
+        }
+    }
+
+    /// After an interruption (a call, Siri) the engine stops; start it again if it was wanted.
+    func restart() {
+        guard engine != nil else { return }
+        engine?.stop()
+        engine = nil
+        player = nil
+        start()
+    }
+
+    func stop() {
+        player?.stop()
+        engine?.stop()
+        player = nil
+        if engine != nil {
+            engine = nil
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
 }

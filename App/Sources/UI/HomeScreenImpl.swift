@@ -1,15 +1,15 @@
+import OmsProtocol
 import SwiftUI
 
 /*
- * Home (port of HomeScreenImpl.kt, restyled as a first-party iOS 26 screen): saved hosts in an
- * inset-grouped list with Settings-style icon tiles (tap to Connect / Open, swipe or long-press
- * to rename/delete), a notifications row when they're off, an empty state with the pairing steps,
- * a toolbar with Settings and a More menu (Try demo, Paste a link), and a floating glass bar with
- * Paste a link / Scan QR. The paste flow is a medium-detent sheet with a Form; Settings is a sheet.
+ * Home in the Minimal glass design: a near-black canvas, "Sessions" large title with glass
+ * circles (more · settings), status chips (needs you / working / idle), one card per saved host
+ * showing its session title, live status (pulsing green while working, "Needs you" when a request
+ * waits), model · thinking and a context bar. Several hosts can be live at once. A floating glass
+ * bar holds Paste link / Scan QR. Long-press a card to rename, disconnect or delete.
  */
 struct HomeScreenImpl: View {
     let hosts: [HostEntry]
-    let activeHostId: String?
     let linkError: String?
     let notificationsBlocked: Bool
     let onOpenHost: (HostEntry) -> Void
@@ -17,6 +17,7 @@ struct HomeScreenImpl: View {
     let onPasteLink: (_ link: String, _ name: String) -> Void
     let onRenameHost: (HostEntry, String) -> Void
     let onDeleteHost: (HostEntry) -> Void
+    let onDisconnectHost: (HostEntry) -> Void
     let onRequestNotifications: () -> Void
     let onOpenDemo: () -> Void
 
@@ -28,50 +29,62 @@ struct HomeScreenImpl: View {
     @State private var deleteTarget: HostEntry?
     @State private var showSettings = false
 
+    private var needsYou: Int { hosts.filter { $0.status.needsInput > 0 }.count }
+    private var working: Int { hosts.filter { $0.status.live && $0.status.working && $0.status.needsInput == 0 }.count }
+    private var idle: Int { hosts.filter { $0.status.live && !$0.status.working && $0.status.needsInput == 0 }.count }
+    private var anyLive: Bool { hosts.contains { $0.status.live } }
+
     var body: some View {
-        NavigationStack {
-            List {
-                if notificationsBlocked {
-                    Section {
-                        NotificationsRow(onAllow: onRequestNotifications)
+        ZStack {
+            MiniBackground()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    header
+                    if needsYou + working + idle > 0 {
+                        statusChips
                     }
-                }
-                if hosts.isEmpty {
-                    EmptyHosts()
-                } else {
-                    Section {
+                    if notificationsBlocked {
+                        NotificationsCard(onAllow: onRequestNotifications)
+                    }
+                    if hosts.isEmpty {
+                        EmptyHosts()
+                    } else {
                         ForEach(hosts) { host in
-                            hostRow(host)
+                            hostCard(host)
                         }
-                    } header: {
-                        Text("Hosts")
-                    } footer: {
                         Text("Run /collab in oms on your computer to share a session, then scan its QR code.")
+                            .font(Mini.font(12.5))
+                            .foregroundStyle(Mini.ink(0.4))
+                            .padding(.horizontal, 6)
+                            .padding(.top, 4)
                     }
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 20)
+                .animation(.smooth, value: hosts)
             }
-            .listStyle(.insetGrouped)
-            .navigationTitle("oms remote")
-            .toolbar { toolbarContent }
+            .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
             .safeAreaBar(edge: .bottom) { actionBar }
-            .sheet(isPresented: $pasteOpen) {
-                PasteLinkSheet(
-                    link: $pasteLink,
-                    name: $pasteName,
-                    linkError: linkError,
-                    onConnect: { onPasteLink(pasteLink.homeTrimmed, pasteName.homeTrimmed) },
-                    onCancel: { pasteOpen = false }
-                )
-                .presentationDetents([.medium, .large])
-            }
-            .sheet(isPresented: $showSettings) {
-                SettingsView(onOpenDemo: onOpenDemo)
-            }
+        }
+        .tint(Color.primary)
+        .sheet(isPresented: $pasteOpen) {
+            PasteLinkSheet(
+                link: $pasteLink,
+                name: $pasteName,
+                linkError: linkError,
+                onConnect: { onPasteLink(pasteLink.homeTrimmed, pasteName.homeTrimmed) },
+                onCancel: { pasteOpen = false }
+            )
+            .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showSettings) {
+            SettingsView(onOpenDemo: onOpenDemo)
         }
         .onAppear {
             if LaunchSwitches.consumeOpenSettings() { showSettings = true }
         }
-        // A pairing problem (bad paste, scan error) shows in the paste sheet, like Android's paste section.
+        // A pairing problem (bad paste, scan error) shows in the paste sheet.
         .onChange(of: linkError, initial: true) { _, error in
             guard error != nil else { return }
             // Let a dismissing scanner cover finish first, or the sheet presentation is dropped.
@@ -88,7 +101,7 @@ struct HomeScreenImpl: View {
                 .disabled(renameText.homeTrimmed.isEmpty)
         }
         .alert(
-            deleteTarget.map { "Delete “\($0.name)”?" } ?? "",
+            deleteTarget.map { "Delete \u{201C}\($0.name)\u{201D}?" } ?? "",
             isPresented: isPresent($deleteTarget),
             presenting: deleteTarget
         ) { host in
@@ -99,72 +112,110 @@ struct HomeScreenImpl: View {
         }
     }
 
-    // MARK: Toolbar
+    // MARK: Header
 
-    @ToolbarContentBuilder
-    private var toolbarContent: some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) {
-            Menu {
-                Button("Try Demo", systemImage: "play.rectangle", action: onOpenDemo)
-                Button("Paste a Link", systemImage: "link") { pasteOpen = true }
-            } label: {
-                Image(systemName: "ellipsis")
+    private var header: some View {
+        HStack(alignment: .bottom) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    if anyLive {
+                        PulseDot(color: Mini.live, size: 6, pulsing: working > 0)
+                    }
+                    Text("oms remote")
+                        .font(Mini.mono(12, .medium))
+                        .foregroundStyle(anyLive ? Mini.live : Mini.ink(0.5))
+                }
+                Text("Sessions")
+                    .font(Mini.font(34, .bold))
+                    .tracking(-0.6)
             }
-            .accessibilityLabel("More")
-        }
-        ToolbarItem(placement: .topBarTrailing) {
-            Button {
-                showSettings = true
-            } label: {
-                Image(systemName: "gearshape")
+            Spacer()
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    Menu {
+                        Button("Try Demo", systemImage: "play.rectangle", action: onOpenDemo)
+                        Button("Paste a Link", systemImage: "link") { pasteOpen = true }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 44, height: 44)
+                            .contentShape(.circle)
+                    }
+                    .glassEffect(.regular.interactive(), in: .circle)
+                    .accessibilityLabel("More")
+                    Button { showSettings = true } label: {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .frame(width: 44, height: 44)
+                            .contentShape(.circle)
+                    }
+                    .buttonStyle(.press(0.92))
+                    .glassEffect(.regular.interactive(), in: .circle)
+                    .accessibilityLabel("Settings")
+                }
             }
-            .accessibilityLabel("Settings")
+            .padding(.bottom, 2)
         }
+        .padding(.horizontal, 4)
     }
 
-    // MARK: Rows
+    private var statusChips: some View {
+        HStack(spacing: 6) {
+            if needsYou > 0 { StatusChip(text: "\(needsYou) needs you", solid: true) }
+            if working > 0 { StatusChip(text: "\(working) working") }
+            if idle > 0 { StatusChip(text: "\(idle) idle", dim: true) }
+        }
+        .padding(.horizontal, 2)
+    }
 
-    private func hostRow(_ host: HostEntry) -> some View {
-        let active = host.id == activeHostId
-        return Button { onOpenHost(host) } label: {
-            HostRow(host: host, active: active)
+    // MARK: Cards
+
+    private func hostCard(_ host: HostEntry) -> some View {
+        Button { onOpenHost(host) } label: {
+            HostCard(host: host)
         }
-        // Rows read as content, not as accent-colored buttons.
-        .tint(Color.primary)
-        .accessibilityHint(active ? "Open session" : "Connect")
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button { deleteTarget = host } label: { Label("Delete", systemImage: "trash") }
-                .tint(.red)
-            Button { startRename(host) } label: { Label("Rename", systemImage: "pencil") }
-                .tint(.orange)
-        }
+        .buttonStyle(.press(0.98))
+        .accessibilityHint(host.status.live ? "Open session" : "Connect")
         .contextMenu {
+            Button { onOpenHost(host) } label: {
+                Label(host.status.live ? "Open" : "Connect", systemImage: host.status.live ? "arrow.up.forward" : "bolt.horizontal")
+            }
             Button { startRename(host) } label: { Label("Rename", systemImage: "pencil") }
+            if host.status.live {
+                Button { onDisconnectHost(host) } label: {
+                    Label("Disconnect", systemImage: "rectangle.portrait.and.arrow.right")
+                }
+            }
             Button(role: .destructive) { deleteTarget = host } label: { Label("Delete", systemImage: "trash") }
         }
     }
 
     private var actionBar: some View {
-        GlassEffectContainer(spacing: 10) {
-            HStack(spacing: 10) {
-                Button { pasteOpen = true } label: {
-                    Label("Paste Link", systemImage: "link")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: 170)
-                }
-                .buttonStyle(.glass)
-                Button(action: onScanQr) {
-                    Label("Scan QR", systemImage: "qrcode.viewfinder")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: 170)
-                }
-                .buttonStyle(.glassProminent)
+        HStack(spacing: 10) {
+            Button { pasteOpen = true } label: {
+                Label("Paste Link", systemImage: "link")
+                    .font(Mini.font(15, .semibold))
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 50)
+                    .contentShape(.capsule)
             }
-            .buttonBorderShape(.capsule)
-            .controlSize(.regular)
+            .buttonStyle(.press(0.96))
+            .glassEffect(.regular.interactive(), in: .capsule)
+            Button(action: onScanQr) {
+                Label("Scan QR", systemImage: "qrcode.viewfinder")
+                    .font(Mini.font(15, .bold))
+                    .foregroundStyle(Mini.onSolid)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 50)
+                    .background(Mini.solid, in: .capsule)
+                    .contentShape(.capsule)
+            }
+            .buttonStyle(.press(0.96))
         }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 16)
         .padding(.top, 6)
         .padding(.bottom, 4)
     }
@@ -183,127 +234,227 @@ private extension String {
     var homeTrimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
 }
 
-// MARK: - Host row
+private struct StatusChip: View {
+    let text: String
+    var solid = false
+    var dim = false
 
-private struct HostRow: View {
+    var body: some View {
+        Text(text)
+            .font(Mini.font(12.5, .semibold))
+            .foregroundStyle(solid ? Mini.onSolid : Mini.ink(dim ? 0.5 : 0.85))
+            .padding(.horizontal, 12)
+            .frame(height: 28)
+            .background(solid ? AnyShapeStyle(Mini.solid) : AnyShapeStyle(Mini.ink(0.1)), in: .capsule)
+    }
+}
+
+// MARK: - Host card
+
+private struct HostCard: View {
     let host: HostEntry
-    let active: Bool
+
+    private var status: HostStatus { host.status }
+
+    /// The session title, else the host's name.
+    private var title: String {
+        if let title = host.title, !title.homeTrimmed.isEmpty { return title }
+        return host.name
+    }
 
     var body: some View {
-        HStack(spacing: 14) {
-            IconTile("laptopcomputer", color: active ? Color.green : Color(.systemGray), size: 38)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(host.name)
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(Color(.label))
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(title)
+                    .font(Mini.font(17, .semibold))
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
-                TimelineView(.periodic(from: .now, by: 60)) { context in
-                    subtitle(now: context.date)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                trailing
+            }
+            TimelineView(.periodic(from: .now, by: 60)) { context in
+                Text(subtitle(now: context.date))
+                    .font(Mini.mono(11.5))
+                    .foregroundStyle(Mini.ink(0.5))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            if let pending = status.pendingSummary, status.needsInput > 0 {
+                HStack(spacing: 6) {
+                    Image(systemName: "hand.raised.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(pending)
+                        .font(Mini.font(13.5, .medium))
+                        .lineLimit(2)
                 }
-                .font(.footnote)
-                .foregroundStyle(Color(.secondaryLabel))
-                .lineLimit(1)
-                .truncationMode(.tail)
+                .foregroundStyle(.primary)
+                .padding(.top, 2)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if active {
-                LiveBadge()
+            if let percent = status.contextPercent, status.live, AppSettings.shared.showTokenUsage {
+                ContextBar(percent: percent)
+                    .padding(.top, 2)
             }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(status.needsInput > 0 ? Mini.ink(0.1) : Mini.ink(0.05), in: .rect(cornerRadius: 22, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(Mini.ink(status.needsInput > 0 ? 0.22 : 0.08), lineWidth: 1)
+        }
+        .contentShape(.rect(cornerRadius: 22, style: .continuous))
+    }
+
+    @ViewBuilder
+    private var trailing: some View {
+        if status.needsInput > 0 {
+            Text("Needs you")
+                .font(Mini.font(11.5, .bold))
+                .foregroundStyle(Mini.onSolid)
+                .padding(.horizontal, 9)
+                .frame(height: 22)
+                .background(Mini.solid, in: .capsule)
+        } else if status.live {
+            HStack(spacing: 5) {
+                if status.reconnecting {
+                    PulseDot(color: Oms.Status.warn, size: 7)
+                    Text("reconnecting")
+                } else if status.working {
+                    PulseDot(color: Mini.live, size: 7)
+                    Text("working")
+                } else {
+                    Circle().fill(Mini.live.opacity(0.9)).frame(width: 7, height: 7)
+                    Text("live")
+                }
+            }
+            .font(Mini.mono(11.5, .medium))
+            .foregroundStyle(status.working ? Mini.live : Mini.ink(0.6))
+        } else {
             Image(systemName: "chevron.right")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(Color(.tertiaryLabel))
-                .accessibilityHidden(true)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Mini.ink(0.3))
         }
-        .padding(.vertical, 2)
-        .contentShape(.rect)
     }
 
-    /// "relay.host · Full control · 5 min ago" (the relay only when it differs from the name).
-    private func subtitle(now: Date) -> Text {
-        let relay = host.relayHost
-        let prefix = !relay.isEmpty && relay.caseInsensitiveCompare(host.name) != .orderedSame ? "\(relay) · " : ""
-        let icon = Image(systemName: host.canWrite ? "keyboard" : "eye")
-        let access = host.canWrite ? "Full control" : "View only"
-        let time = lastConnected(now: now)
-        return Text("\(prefix)\(icon) \(access) · \(time)")
+    /// Live: "Work laptop · Opus 4.5 · high · 2 subagents"; offline: "Work laptop · relay · 5 min ago".
+    private func subtitle(now: Date) -> String {
+        var parts: [String] = []
+        if host.title != nil && !host.name.homeTrimmed.isEmpty && host.name != title { parts.append(host.name) }
+        if status.live {
+            if let model = status.model { parts.append(shortModel(model)) }
+            if let thinking = status.thinking { parts.append(thinking) }
+            if status.runningSubagents > 0 { parts.append(pluralize(status.runningSubagents, "subagent")) }
+        } else {
+            if host.relayHost != host.name { parts.append(host.relayHost) }
+            if let ms = host.lastConnectedMs {
+                parts.append(relativeTime(ms, now: Int64(now.timeIntervalSince1970 * 1000)))
+            } else {
+                parts.append("never connected")
+            }
+        }
+        if !host.canWrite { parts.append("view only") }
+        return parts.joined(separator: " \u{00B7} ")
     }
 
-    private func lastConnected(now: Date) -> String {
-        guard let ms = host.lastConnectedMs else { return "Never connected" }
-        return relativeTime(ms, now: Int64(now.timeIntervalSince1970 * 1000))
+    private func shortModel(_ raw: String) -> String {
+        var name = raw
+        if let slash = name.lastIndex(of: "/") { name = String(name[name.index(after: slash)...]) }
+        if name.hasPrefix("Claude ") { name = String(name.dropFirst(7)) }
+        return name
     }
 }
 
-private struct LiveBadge: View {
+/// Thin context-usage bar with its percentage.
+private struct ContextBar: View {
+    let percent: Double
+
     var body: some View {
-        HStack(spacing: 4) {
-            Circle().fill(Color.green).frame(width: 6, height: 6)
-            Text("Live")
+        let clamped = min(max(percent / 100, 0), 1)
+        HStack(spacing: 8) {
+            Capsule()
+                .fill(Mini.ink(0.1))
+                .frame(height: 3)
+                .overlay(alignment: .leading) {
+                    GeometryReader { geo in
+                        Capsule()
+                            .fill(percent >= 90 ? Mini.diffDel : Mini.ink(0.7))
+                            .frame(width: geo.size.width * clamped)
+                    }
+                }
+            Text("\(Int(percent.rounded()))%")
+                .font(Mini.mono(10.5))
+                .foregroundStyle(Mini.ink(0.5))
+                .monospacedDigit()
         }
-        .font(.caption.weight(.semibold))
-        .foregroundStyle(Color.green)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background(Color.green.opacity(0.15), in: .capsule)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Live session")
+        .accessibilityLabel("Context \(Int(percent.rounded())) percent used")
     }
 }
 
-// MARK: - Notifications row and empty state
+// MARK: - Notifications card and empty state
 
-private struct NotificationsRow: View {
+private struct NotificationsCard: View {
     let onAllow: () -> Void
 
     var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            IconTile("bell.slash.fill", color: .orange, size: 38)
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "bell.slash")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(Mini.ink(0.7))
+                .frame(width: 24)
             VStack(alignment: .leading, spacing: 4) {
-                Text("Notifications Are Off")
-                    .font(.body.weight(.medium))
+                Text("Notifications are off")
+                    .font(Mini.font(15, .semibold))
                 Text("Turn them on to hear when the agent needs your approval or finishes a turn.")
-                    .font(.footnote)
-                    .foregroundStyle(Color(.secondaryLabel))
+                    .font(Mini.font(13))
+                    .foregroundStyle(Mini.ink(0.55))
                     .fixedSize(horizontal: false, vertical: true)
-                Button("Turn On Notifications", action: onAllow)
-                    .font(.footnote.weight(.semibold))
-                    .buttonStyle(.borderless)
+                Button("Turn on notifications", action: onAllow)
+                    .font(Mini.font(13.5, .semibold))
+                    .foregroundStyle(.primary)
+                    .underline()
+                    .buttonStyle(.plain)
                     .padding(.top, 4)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.vertical, 4)
+        .padding(16)
+        .background(Mini.ink(0.05), in: .rect(cornerRadius: 22, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Mini.ink(0.08), lineWidth: 1)
+        }
     }
 }
 
 private struct EmptyHosts: View {
     var body: some View {
-        // Compact intro (a full ContentUnavailableView pushed the steps under the bottom buttons).
-        Section {
-            HStack(spacing: 14) {
-                IconTile("qrcode.viewfinder", color: .indigo, size: 44)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("No Hosts Yet").font(.headline)
-                    Text("Pair with oms on your computer to follow the session and answer approvals from your phone.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("No sessions yet")
+                    .font(Mini.font(17, .semibold))
+                Text("Pair with oms on your computer to follow the session and answer approvals from your phone.")
+                    .font(Mini.font(14))
+                    .foregroundStyle(Mini.ink(0.55))
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.vertical, 6)
+            VStack(alignment: .leading, spacing: 12) {
+                Step(number: 1) { Text(runCollab) }
+                Step(number: 2) { Text("Tap Scan QR and point the camera at the code it prints.") }
+                Step(number: 3) { Text("Done. Traffic is end-to-end encrypted; the relay only forwards it.") }
+            }
         }
-        Section {
-            Step(number: 1) { Text(runCollab) }
-            Step(number: 2) { Text("Tap Scan QR and point the camera at the code it prints.") }
-            Step(number: 3) { Text("Done. Traffic is end-to-end encrypted; the relay only forwards it.") }
-        } header: {
-            Text("How to Connect")
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Mini.ink(0.05), in: .rect(cornerRadius: 22, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Mini.ink(0.08), lineWidth: 1)
         }
     }
 
     private var runCollab: AttributedString {
         var code = AttributedString("/collab")
-        code.font = .system(.subheadline, design: .monospaced).weight(.semibold)
+        code.font = Mini.mono(13.5, .semibold)
         return AttributedString("On your computer, run ") + code + AttributedString(" in oms.")
     }
 }
@@ -315,17 +466,17 @@ private struct Step<Content: View>: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text("\(number)")
-                .font(.footnote.weight(.bold))
+                .font(Mini.font(12, .bold))
                 .monospacedDigit()
-                .foregroundStyle(Color.white)
+                .foregroundStyle(Mini.onSolid)
                 .frame(width: 22, height: 22)
-                .background(Color.accentColor, in: .circle)
+                .background(Mini.solid, in: .circle)
             content
-                .font(.subheadline)
+                .font(Mini.font(14))
+                .foregroundStyle(Mini.ink(0.8))
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.vertical, 2)
     }
 }
 
@@ -345,7 +496,7 @@ private struct PasteLinkSheet: View {
             Form {
                 Section {
                     TextField("https://… or room.secret", text: $link, axis: .vertical)
-                        .font(Oms.mono)
+                        .font(Mini.mono(14))
                         .lineLimit(1...4)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
@@ -392,44 +543,16 @@ private struct PasteLinkSheet: View {
 
 // MARK: - Previews
 
-private let previewHosts: [HostEntry] = [
-    HostEntry(id: "h1", name: "Work laptop", relayHost: "laptop.tail1234.ts.net", canWrite: true, lastConnectedMs: nowMs() - 5 * 60_000),
-    HostEntry(id: "h2", name: "Build box", relayHost: "relay.example.dev", canWrite: false, lastConnectedMs: nowMs() - 3 * 24 * 3_600_000),
-    HostEntry(id: "h3", name: "Home desktop", relayHost: "192.168.1.20:7466", canWrite: true, lastConnectedMs: nil),
-]
-
-@MainActor
-private func previewHome(hosts: [HostEntry], activeHostId: String?, linkError: String?, notificationsBlocked: Bool) -> some View {
-    OmsTheme {
-        HomeScreenImpl(
-            hosts: hosts,
-            activeHostId: activeHostId,
-            linkError: linkError,
-            notificationsBlocked: notificationsBlocked,
-            onOpenHost: { _ in },
-            onScanQr: {},
-            onPasteLink: { _, _ in },
-            onRenameHost: { _, _ in },
-            onDeleteHost: { _ in },
-            onRequestNotifications: {},
-            onOpenDemo: {}
-        )
-    }
-}
-
-#Preview("Home · empty") {
-    previewHome(hosts: [], activeHostId: nil, linkError: nil, notificationsBlocked: true)
-}
-
-#Preview("Home · hosts") {
-    previewHome(hosts: previewHosts, activeHostId: "h1", linkError: nil, notificationsBlocked: false)
-}
-
-#Preview("Home · hosts · dark") {
-    previewHome(hosts: previewHosts, activeHostId: nil, linkError: nil, notificationsBlocked: false)
-        .preferredColorScheme(.dark)
-}
-
-#Preview("Home · link error") {
-    previewHome(hosts: previewHosts, activeHostId: nil, linkError: "That is not a valid collab link.", notificationsBlocked: false)
+#Preview("Home") {
+    HomeScreenImpl(
+        hosts: [
+            HostEntry(id: "h1", name: "Work laptop", relayHost: "my.omp.sh", canWrite: true, lastConnectedMs: nowMs() - 5 * 60_000, title: "Rate-limit bookings API"),
+            HostEntry(id: "h2", name: "my.omp.sh", relayHost: "my.omp.sh", canWrite: true, lastConnectedMs: nowMs() - 3 * 3_600_000),
+        ],
+        linkError: nil,
+        notificationsBlocked: true,
+        onOpenHost: { _ in }, onScanQr: {}, onPasteLink: { _, _ in }, onRenameHost: { _, _ in },
+        onDeleteHost: { _ in }, onDisconnectHost: { _ in }, onRequestNotifications: {}, onOpenDemo: {}
+    )
+    .preferredColorScheme(.dark)
 }

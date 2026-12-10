@@ -248,7 +248,7 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
                     }
                 }
             case UNNotificationDefaultActionIdentifier:
-                AppModel.shared.openSession()
+                AppModel.shared.openSession(roomId: roomId)
             default:
                 break
             }

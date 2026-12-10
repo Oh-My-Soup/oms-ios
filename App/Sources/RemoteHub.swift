@@ -39,8 +39,9 @@ struct RemoteHubError: LocalizedError {
 }
 
 /**
- * App-wide owner of the saved hosts and the (single) live session (port of RemoteHub.kt).
- * At most one session exists; connecting replaces it. Main-actor only.
+ * App-wide owner of the saved hosts and their live sessions (port of RemoteHub.kt, extended to
+ * several rooms at once): every host can stay connected while another one is on screen.
+ * `currentHostId` is the session the Session screen shows. Main-actor only.
  */
 @MainActor
 @Observable
@@ -49,20 +50,28 @@ final class RemoteHub {
 
     let store: LinkStore
 
-    /// The host with a live (not ended/failed) session, or nil.
-    private(set) var activeHostId: String?
+    /// Sessions by host id. A session stays here after it ends or fails so the UI can show why;
+    /// `disconnect` removes it.
+    private(set) var sessions: [String: SessionStore] = [:]
 
-    /// The current session. It stays set after it ends or fails so the UI can show why; `disconnect` clears it.
-    private(set) var session: SessionStore?
-
-    /// The host `session` belongs to, even after the session ended (until `disconnect`).
-    @ObservationIgnored private var sessionHostId: String?
+    /// The host whose session the Session screen shows.
+    private(set) var currentHostId: String?
 
     init() {
         store = LinkStore()
     }
 
     var hosts: [SavedHost] { store.hosts }
+
+    /// The session on screen.
+    var session: SessionStore? { currentHostId.flatMap { sessions[$0] } }
+
+    /// Hosts with a session that has not ended or failed.
+    var liveHostIds: Set<String> {
+        Set(sessions.filter { !$0.value.isTerminal }.map(\.key))
+    }
+
+    var liveSessions: [SessionStore] { sessions.values.filter { !$0.isTerminal } }
 
     /**
      * Validates and saves a link found in `text` (see `LinkText.extract`). A link for an already
@@ -88,63 +97,79 @@ final class RemoteHub {
 
     func rename(_ hostId: String, to name: String) { store.rename(hostId, to: name) }
 
-    /// Forgets a host, disconnecting first if the current session belongs to it.
+    /// Forgets a host, disconnecting it first.
     func delete(_ hostId: String) {
-        if sessionHostId == hostId { disconnect() }
+        disconnect(hostId)
         store.delete(hostId)
     }
 
-    /// Closes any current session and opens a new one to `hostId`.
+    /// Shows `hostId`'s session: the live one if there is one, else a new connection.
     @discardableResult
     func connect(_ hostId: String) throws -> SessionStore {
+        if let existing = sessions[hostId], !existing.isTerminal {
+            currentHostId = hostId
+            return existing
+        }
         guard let host = store.host(id: hostId) else { throw RemoteHubError(AppStrings.errorHostMissing) }
         guard let raw = store.rawLink(for: host), let link = try? CollabSessions.parseLink(raw) else {
             throw RemoteHubError(AppStrings.errorLinkUnreadable)
         }
         let next = SessionStore(session: CollabSessions.open(link: link, deviceName: AppSettings.shared.resolvedDeviceName))
         next.onFinish = { [weak self] store, reason in self?.sessionFinished(store, reason: reason) }
-        replaceSession(next, hostId: hostId)
+        next.onTitle = { [weak self] title in self?.store.setTitle(hostId, title: title) }
+        sessions.removeValue(forKey: hostId)?.close()
+        sessions[hostId] = next
+        currentHostId = hostId
         next.start()
         store.markConnected(hostId, atMs: nowMs())
+        BackgroundKeeper.shared.refresh()
         return next
     }
 
-    /// Leaves the room (if any) and forgets the session.
-    func disconnect() { replaceSession(nil, hostId: nil) }
+    /// Leaves the room on screen and forgets its session.
+    func disconnect() {
+        if let currentHostId { disconnect(currentHostId) }
+    }
+
+    /// Leaves `hostId`'s room (if connected) and forgets its session.
+    func disconnect(_ hostId: String) {
+        guard let previous = sessions.removeValue(forKey: hostId) else { return }
+        if currentHostId == hostId { currentHostId = nil }
+        previous.close()
+        if sessions.isEmpty { AppNotifications.cancelAllRequests() }
+        if liveSessions.isEmpty { BackgroundKeeper.shared.sessionStopped() }
+    }
+
+    /// The session of a room, live or not.
+    func session(roomId: String) -> SessionStore? {
+        sessions.values.first { $0.roomId == roomId }
+    }
+
+    /// Puts the session of `roomId` on screen (a notification was tapped).
+    @discardableResult
+    func show(roomId: String) -> Bool {
+        guard let (hostId, _) = sessions.first(where: { $0.value.roomId == roomId }) else { return false }
+        currentHostId = hostId
+        return true
+    }
 
     /// A notification's Approve / Deny: only for the same room while the request is still pending.
     func respondFromNotification(roomId: String, reqId: Int64, label: String) {
-        guard let current = session, current.roomId == roomId else { return }
-        guard current.session.state.pending.contains(where: { $0.reqId == reqId }) else { return }
-        current.session.respond(reqId: reqId, value: label)
+        guard let target = session(roomId: roomId) else { return }
+        guard target.session.state.pending.contains(where: { $0.reqId == reqId }) else { return }
+        target.session.respond(reqId: reqId, value: label)
     }
 
-    private func replaceSession(_ next: SessionStore?, hostId: String?) {
-        let previous = session
-        // Publish the new session before closing the old one: observers ignore the old one's end.
-        session = next
-        activeHostId = hostId
-        sessionHostId = hostId
-        if let previous, previous !== next {
-            previous.close()
-            // Its requests die with it.
-            AppNotifications.cancelAllRequests()
-        }
-        if next == nil { BackgroundKeeper.shared.sessionStopped() }
-    }
-
-    /// The session ended on its own (host `bye`, fatal error): Home offers Connect again; tell the user.
+    /// A session ended on its own (host `bye`, fatal error): Home offers Connect again; tell the user.
     private func sessionFinished(_ finished: SessionStore, reason: String) {
-        // Replaced or disconnected by the user: no "ended" notice.
-        guard session === finished else { return }
-        activeHostId = nil
-        AppNotifications.cancelAllRequests()
+        // Disconnected by the user: no "ended" notice.
+        guard sessions.values.contains(where: { $0 === finished }) else { return }
         AppNotifications.postSessionEnded(
             reason: reason,
             sessionTitle: AppNotifications.sessionTitle(finished.state),
             silent: AppNotifications.appIsActive
         )
-        BackgroundKeeper.shared.sessionStopped()
+        if liveSessions.isEmpty { BackgroundKeeper.shared.sessionStopped() }
     }
 }
 
@@ -160,6 +185,9 @@ final class SessionStore {
 
     /// Called once when the session reaches a terminal phase (whichever of state or signal comes first).
     @ObservationIgnored var onFinish: (@MainActor (SessionStore, String) -> Void)?
+    /// Called when the agent session's title changes (to remember it on Home).
+    @ObservationIgnored var onTitle: (@MainActor (String) -> Void)?
+    @ObservationIgnored private var lastTitle: String?
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var finished = false
 
@@ -211,6 +239,10 @@ final class SessionStore {
 
     private func apply(_ next: SessionUiState) {
         state = next
+        if let title = next.header?.title, !title.isWhitespaceOnly, title != "session", title != lastTitle {
+            lastTitle = title
+            onTitle?(title)
+        }
         switch next.connection.phase {
         case .ended: finish(nonBlank(next.connection.message) ?? AppStrings.sessionEndedDefault)
         case .failed: finish(nonBlank(next.connection.message) ?? AppStrings.sessionFailedDefault)

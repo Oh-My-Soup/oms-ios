@@ -141,7 +141,8 @@ jobs:
           sleep 2
           xcrun simctl io "$UDID" screenshot shots/demo-light.png
           # The demo's sheets and the question overlay.
-          for which in question models agents commands; do
+          for look in dark light; do shoot home-hosts $look -OmsDemoHosts YES; done
+          for which in question models agents commands subagent; do
             shoot demo-$which dark -OmsOpenDemo YES -OmsDemoSheet $which
           done
           shoot demo-question light -OmsOpenDemo YES -OmsDemoSheet question

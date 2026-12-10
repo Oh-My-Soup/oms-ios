@@ -50,6 +50,7 @@ final class AppSettings {
         static let notifyTurnFinished = "settings.notifyTurnFinished"
         static let notifySessionEnded = "settings.notifySessionEnded"
         static let haptics = "settings.haptics"
+        static let stayConnected = "settings.stayConnected"
         static let deviceName = "settings.deviceName"
     }
 
@@ -74,6 +75,13 @@ final class AppSettings {
     // MARK: Haptics
 
     var haptics: Bool { didSet { defaults.set(haptics, forKey: Key.haptics) } }
+    /// Keep live sessions connected in the background (silent audio keep-alive).
+    var stayConnected: Bool {
+        didSet {
+            defaults.set(stayConnected, forKey: Key.stayConnected)
+            BackgroundKeeper.shared.refresh()
+        }
+    }
 
     // MARK: Device
 
@@ -93,6 +101,7 @@ final class AppSettings {
         notifyTurnFinished = AppSettings.bool(Key.notifyTurnFinished, default: true, in: defaults)
         notifySessionEnded = AppSettings.bool(Key.notifySessionEnded, default: true, in: defaults)
         haptics = AppSettings.bool(Key.haptics, default: true, in: defaults)
+        stayConnected = AppSettings.bool(Key.stayConnected, default: true, in: defaults)
         deviceName = defaults.string(forKey: Key.deviceName) ?? ""
     }
 
@@ -119,6 +128,8 @@ final class AppSettings {
 @MainActor
 enum LaunchSwitches {
     static let openDemo = UserDefaults.standard.bool(forKey: "OmsOpenDemo")
+    /// `-OmsDemoHosts YES`: Home shows sample hosts (CI screenshots).
+    static let demoHosts = UserDefaults.standard.bool(forKey: "OmsDemoHosts")
     private static var openSettingsPending = UserDefaults.standard.bool(forKey: "OmsOpenSettings")
 
     /// `-OmsDemoSheet models|agents|commands|question`: the demo opens that sheet (CI screenshots).

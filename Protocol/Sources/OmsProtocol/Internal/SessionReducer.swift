@@ -2,6 +2,8 @@ import Foundation
 
 enum SessionTimer: CaseIterable, Hashable {
     case welcome, snapshot, history
+    /// The watched subagent's transcript: the reply timeout while a read is out, the poll delay otherwise.
+    case agentTranscript
 }
 
 /// Side effects the reducer asks its owner to perform. All calls happen on the session's queue.
@@ -184,6 +186,17 @@ final class SessionReducer {
     private var timerSeq: Int64 = 0
     private var timerTokens: [SessionTimer: Int64] = [:]
 
+    // The watched subagent's transcript (`fetch-transcript`, polled by byte offset)
+    private var watchedAgent: String?
+    private var agentEntries: [JSONObject] = []
+    private var agentEntryIds = Set<String>()
+    private var agentOffset: Int64 = 0
+    private var agentReq: Int64?
+    private var agentLoaded = false
+    private var agentError: String?
+    private var agentItems: [TranscriptItem]?
+    private let agentTranscript = TranscriptBuilder()
+
     // Derived-state caches
     private let transcript = TranscriptBuilder()
     private var committed: TranscriptBuilder.Committed?
@@ -257,11 +270,23 @@ final class SessionReducer {
                 history = nil
                 toast(.warning, "Loading older messages timed out. Try again.")
             }
+        case .agentTranscript:
+            if agentReq != nil {
+                agentReq = nil
+                agentError = Self.errAgentTranscriptTimeout
+            } else {
+                fetchAgentTranscript()
+            }
         }
     }
 
     /// Socket-scoped state that a new connection replaces (spec 2.6 step 2).
     private func dropConnectionState() {
+        if agentReq != nil {
+            // The reply died with the socket: ask again once reconnected.
+            agentReq = nil
+            if watchedAgent != nil { arm(.agentTranscript, Self.agentPollMs) }
+        }
         welcomed = false
         snapshot = nil
         disarm(.snapshot)
@@ -340,7 +365,9 @@ final class SessionReducer {
         case .bye(let reason): end(reason)
         case .error(let message):
             if welcomed { toast(.error, message) } else { onJoinRefused(message) }
-        case .transcript, .unknown:
+        case .transcript(let reqId, let text, let newSize, let error):
+            onAgentTranscript(reqId: reqId, text: text, newSize: newSize, error: error)
+        case .unknown:
             break
         }
     }
@@ -742,6 +769,94 @@ final class SessionReducer {
         effects.send(frame)
     }
 
+    // MARK: Subagent transcripts
+
+    static let agentPollMs: Int64 = 1_500
+    static let agentReplyTimeoutMs: Int64 = 12_000
+    /// Newest entries kept for a watched subagent.
+    static let agentEntryCap = 800
+    static let errAgentTranscriptTimeout = "The computer didn't send this agent's transcript. Try again."
+    static let errAgentNoTranscript = "This agent has no transcript to show."
+
+    /// Follow `agentId`'s transcript (nil stops). Reads it from the start, then polls for new lines.
+    func watchAgent(_ agentId: String?) {
+        if agentId == watchedAgent { return }
+        watchedAgent = agentId
+        agentEntries = []
+        agentEntryIds = []
+        agentOffset = 0
+        agentReq = nil
+        agentLoaded = false
+        agentError = nil
+        agentItems = nil
+        disarm(.agentTranscript)
+        guard let agentId else { return }
+        if let info = agents.first(where: { $0.str("id") == agentId }), info.bool("hasSessionFile") == false {
+            agentLoaded = true
+            agentError = Self.errAgentNoTranscript
+            return
+        }
+        fetchAgentTranscript()
+    }
+
+    private func fetchAgentTranscript() {
+        guard let agentId = watchedAgent, agentReq == nil, agentError == nil else { return }
+        guard phase == .live, welcomed else {
+            arm(.agentTranscript, Self.agentPollMs)
+            return
+        }
+        let reqId = nextReqId()
+        agentReq = reqId
+        arm(.agentTranscript, Self.agentReplyTimeoutMs)
+        effects.send(GuestFrames.fetchTranscript(reqId: reqId, agentId: agentId, fromByte: agentOffset))
+    }
+
+    private func onAgentTranscript(reqId: Int64, text: String, newSize: Int64, error: String?) {
+        guard reqId == agentReq else { return }
+        agentReq = nil
+        disarm(.agentTranscript)
+        if let error, !error.isEmpty {
+            // Terminal: shown, never hot-retried.
+            agentError = error
+            agentLoaded = true
+            return
+        }
+        var added = false
+        for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
+            guard let entry = JSON.parseObject(String(line)) else { continue }
+            let id = entry.entryId()
+            if !id.isEmpty && !agentEntryIds.insert(id).inserted { continue }
+            agentEntries.append(entry)
+            added = true
+        }
+        if agentEntries.count > Self.agentEntryCap {
+            agentEntries.removeFirst(agentEntries.count - Self.agentEntryCap)
+        }
+        if added { agentItems = nil }
+        agentLoaded = true
+        let advanced = newSize > agentOffset
+        agentOffset = max(agentOffset, newSize)
+        if !text.isEmpty && advanced {
+            // More may be waiting: keep reading until caught up.
+            fetchAgentTranscript()
+        } else {
+            arm(.agentTranscript, Self.agentPollMs)
+        }
+    }
+
+    private func agentView() -> AgentTranscriptView? {
+        guard let agentId = watchedAgent else { return nil }
+        let running = agents.first(where: { $0.str("id") == agentId })?.str("status") == "running"
+        let items: [TranscriptItem]
+        if let agentItems {
+            items = agentItems
+        } else {
+            items = agentTranscript.committed(agentEntries, active: LinkedMap(), working: running).items
+            agentItems = items
+        }
+        return AgentTranscriptView(agentId: agentId, items: items, loading: !agentLoaded, error: agentError)
+    }
+
     func loadOlder() {
         if !pagedHistory || phase != .live || !welcomed || !hasOlder || history != nil || snapshot != nil { return }
         guard let cursor = window.firstId() else { return }
@@ -1111,7 +1226,8 @@ final class SessionReducer {
             models: native ? models : pickerCatalog(headerInfo),
             loadingModels: modelsReq != nil || pickerReqs.values.contains { $0.isModels || $0.isRolesOrLevels },
             commandRuns: runs,
-            rewoundPrompt: rewoundPrompt
+            rewoundPrompt: rewoundPrompt,
+            agentView: agentView()
         )
     }
 

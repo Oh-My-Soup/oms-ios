@@ -41,6 +41,9 @@ targets:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+        # Silent audio keeps live sessions connected in the background (Settings › Stay Connected).
+        UIBackgroundModes:
+          - audio
         NSCameraUsageDescription: Scan the QR code that /collab prints to join an oms session.
         NSLocalNetworkUsageDescription: Connect to a self-hosted oms relay on your network.
         # Plain ws:// only for loopback and Tailscale MagicDNS names, like the Android app.

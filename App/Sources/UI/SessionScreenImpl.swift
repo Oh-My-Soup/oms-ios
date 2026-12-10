@@ -59,6 +59,8 @@ struct SessionScreenImpl: View {
     /// Subagent the composer messages instead of the main agent.
     @State private var target: AgentInfo?
     @State private var focusRequest = 0
+    /// The subagent opened full-screen (its own transcript).
+    @State private var viewingAgent: String?
 
     init(
         state: SessionUiState,
@@ -181,7 +183,31 @@ struct SessionScreenImpl: View {
             )
             .safeAreaBar(edge: .top) { topStack }
             .safeAreaBar(edge: .bottom) { bottomStack }
-            .overlay(alignment: .top) { toastOverlay }
+            .overlay(alignment: .top) { if viewingAgent == nil { toastOverlay } }
+        }
+        .overlay {
+            if let agentId = viewingAgent {
+                AgentScreen(
+                    agent: state.agents.first { $0.id == agentId },
+                    agentId: agentId,
+                    view: state.agentView?.agentId == agentId ? state.agentView : nil,
+                    approval: approvalRequest,
+                    pendingCount: state.pending.count,
+                    writable: writable,
+                    live: live,
+                    phase: phase,
+                    onBack: closeAgent,
+                    onCommand: { command, text in actions.agentCommand(agentId: agentId, command: command, text: text) },
+                    onRespond: { request, label in actions.respond(reqId: request.reqId, value: label) },
+                    onToast: { showLocalToast($0) }
+                )
+                .transition(.move(edge: .trailing))
+                .zIndex(1)
+            }
+        }
+        .overlay(alignment: .top) {
+            // Toasts stay visible over an open subagent.
+            if viewingAgent != nil { toastOverlay }
         }
         .overlay {
             if let question = questionRequest {
@@ -274,6 +300,8 @@ struct SessionScreenImpl: View {
             case "models": sheet = .models
             case "agents": sheet = .agents
             case "commands": sheet = .commands
+            case "subagent":
+                if let first = subagents.first { openAgent(first.id) }
             default: break
             }
         }
@@ -475,6 +503,17 @@ struct SessionScreenImpl: View {
         }
     }
 
+    private func openAgent(_ id: String) {
+        sheet = nil
+        actions.watchAgent(id)
+        withAnimation(.smooth(duration: 0.32)) { viewingAgent = id }
+    }
+
+    private func closeAgent() {
+        actions.watchAgent(nil)
+        withAnimation(.smooth(duration: 0.32)) { viewingAgent = nil }
+    }
+
     private func stop() {
         actions.abort()
         composeForReq = nil
@@ -540,6 +579,7 @@ struct SessionScreenImpl: View {
                         target = agent
                         focusRequest += 1
                     },
+                    onOpen: { agent in openAgent(agent.id) },
                     onToast: { showLocalToast($0) }
                 )
             case .commands:

@@ -15,6 +15,7 @@ struct AgentsSheet: View {
     let controlsEnabled: Bool
     let onCommand: (_ agentId: String, AgentCommand, _ text: String?) -> Void
     let onMessage: (AgentInfo) -> Void
+    let onOpen: (AgentInfo) -> Void
     let onToast: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -25,12 +26,14 @@ struct AgentsSheet: View {
         controlsEnabled: Bool,
         onCommand: @escaping (_ agentId: String, AgentCommand, _ text: String?) -> Void,
         onMessage: @escaping (AgentInfo) -> Void = { _ in },
+        onOpen: @escaping (AgentInfo) -> Void = { _ in },
         onToast: @escaping (String) -> Void = { _ in }
     ) {
         self.agents = agents
         self.controlsEnabled = controlsEnabled
         self.onCommand = onCommand
         self.onMessage = onMessage
+        self.onOpen = onOpen
         self.onToast = onToast
     }
 
@@ -62,7 +65,7 @@ struct AgentsSheet: View {
                 MiniSheetHeader(
                     title: "Subagents",
                     size: 26,
-                    subtitle: subs.isEmpty ? "None yet" : "\(running) running \u{00B7} tap a row for actions",
+                    subtitle: subs.isEmpty ? "None yet" : "\(running) running \u{00B7} tap to open, swipe for actions",
                     onDone: { dismiss() }
                 )
                 .padding(.horizontal, -4)
@@ -81,6 +84,13 @@ struct AgentsSheet: View {
                                 agent: agent,
                                 revealed: swiped == agent.id,
                                 controlsEnabled: controlsEnabled,
+                                onOpen: {
+                                    if swiped != nil {
+                                        withAnimation(.smooth) { swiped = nil }
+                                    } else {
+                                        onOpen(agent)
+                                    }
+                                },
                                 onReveal: { reveal in
                                     withAnimation(.timingCurve(0.2, 0.8, 0.2, 1, duration: 0.28)) {
                                         swiped = reveal ? agent.id : (swiped == agent.id ? nil : swiped)
@@ -147,6 +157,7 @@ private struct SubagentRow: View {
     let agent: AgentInfo
     let revealed: Bool
     let controlsEnabled: Bool
+    let onOpen: () -> Void
     let onReveal: (Bool) -> Void
     let onMessage: () -> Void
     let onKill: () -> Void
@@ -210,7 +221,7 @@ private struct SubagentRow: View {
             content
                 .background(Color(light: 0xFFFFFF, dark: 0x232326))
                 .offset(x: offset)
-                .onTapGesture { onReveal(!revealed) }
+                .onTapGesture(perform: onOpen)
                 .gesture(
                     DragGesture(minimumDistance: 14)
                         .updating($drag) { value, state, _ in
@@ -227,6 +238,8 @@ private struct SubagentRow: View {
         }
         .clipped()
         .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction(named: "Open") { onOpen() }
         .accessibilityAction(named: "Message") { onMessage() }
         .accessibilityAction(named: canKill ? "Kill" : "Revive") { canKill ? onKill() : onRevive() }
     }
@@ -250,6 +263,9 @@ private struct SubagentRow: View {
                     .font(Mini.mono(12))
                     .monospacedDigit()
                     .foregroundStyle(Mini.ink(0.55))
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Mini.ink(0.3))
             }
             VStack(alignment: .leading, spacing: 3) {
                 if let task = agent.progress?.task, !task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

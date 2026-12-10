@@ -48,7 +48,8 @@ final class LinkStore {
             relayHost: link.relayHost,
             roomId: link.roomId,
             canWrite: link.canWrite,
-            lastConnectedMs: existing?.lastConnectedMs
+            lastConnectedMs: existing?.lastConnectedMs,
+            lastTitle: existing?.lastTitle
         )
         try keychain.save(link.raw, account: id)
         commit([host] + hosts.filter { $0.id != id })
@@ -64,6 +65,12 @@ final class LinkStore {
 
     func markConnected(_ id: String, atMs: Int64) {
         update(id) { $0.lastConnectedMs = atMs }
+    }
+
+    /// Remembers the session title; writes only when it changed.
+    func setTitle(_ id: String, title: String) {
+        guard let host = host(id: id), host.lastTitle != title else { return }
+        update(id) { $0.lastTitle = title }
     }
 
     func delete(_ id: String) {

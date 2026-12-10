@@ -176,6 +176,8 @@ final class CollabSession: RemoteSession, @unchecked Sendable {
 
     func loadOlder() { post { $0.loadOlder() } }
 
+    func watchAgent(_ agentId: String?) { post { $0.watchAgent(agentId) } }
+
     func dismissToast(id: Int64) {
         // After the session ends nothing drives the reducer; toasts can still be dismissed.
         enqueue(.action({ $0.dismissToast(id: id) }, fallback: { $0.toasts.removeAll { $0.id == id } }))

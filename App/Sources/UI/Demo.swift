@@ -358,3 +358,86 @@ func buildDemoUiState(nowMs: Int64 = nowMs()) -> SessionUiState {
         )
     )
 }
+
+/// The demo's canned transcript for a subagent opened full-screen.
+func demoAgentTranscript(agentId: String) -> AgentTranscriptView {
+    let grep = ToolCallView(
+        toolCallId: "sub_grep_1",
+        name: "grep",
+        intent: "Find timeouts",
+        summary: "idleTimeout|pingEvery|PING_INTERVAL",
+        argsJson: "{\n  \"pattern\": \"idleTimeout|pingEvery|PING_INTERVAL\"\n}",
+        status: .done,
+        output: "packages/collab-web/scripts/local-relay.ts:9:  websocket: { idleTimeout: IDLE_TIMEOUT_MS / 1000 }\n" +
+            "packages/collab-web/src/client.ts:61:  pingEvery: PING_INTERVAL_MS,\n" +
+            "packages/collab-web/src/backoff.ts:12:  maxDelayMs: 5_000"
+    )
+    let read = ToolCallView(
+        toolCallId: "sub_read_1",
+        name: "read",
+        intent: nil,
+        summary: "packages/collab-web/src/backoff.ts",
+        argsJson: "{\n  \"path\": \"packages/collab-web/src/backoff.ts\"\n}",
+        status: .done,
+        output: " 1  export const backoff = {\n 2    baseDelayMs: 500,\n 3    maxDelayMs: 5_000,\n 4  };"
+    )
+    let running = ToolCallView(
+        toolCallId: "sub_grep_2",
+        name: "grep",
+        intent: nil,
+        summary: "reconnect src/",
+        argsJson: "{\n  \"pattern\": \"reconnect\"\n}",
+        status: .running,
+        output: nil
+    )
+    let items: [TranscriptItem] = [
+        .user(UserItem(key: "s-u1", text: "Map every place that sets a WebSocket timeout or ping interval. Report file:line and the value.")),
+        .assistant(AssistantItem(
+            key: "s-a1",
+            blocks: [
+                .thinking(text: "Search for the idle timeout, ping interval and backoff settings across the collab packages."),
+                .tool(grep),
+                .tool(read),
+            ]
+        )),
+        .assistant(AssistantItem(
+            key: "s-a2",
+            blocks: [
+                .text(markdown: "Three settings matter:\n\n- `local-relay.ts:9` idle timeout **30 s**\n- `client.ts:61` ping every **45 s**\n- `backoff.ts:3` reconnect cap **5 s**\n\nChecking the reconnect path next."),
+                .tool(running),
+            ],
+            streaming: true
+        )),
+    ]
+    return AgentTranscriptView(agentId: agentId, items: items)
+}
+
+/// Sample hosts for Home screenshots (`-OmsDemoHosts YES`).
+func demoHostEntries(nowMs: Int64 = nowMs()) -> [HostEntry] {
+    var approval = HostStatus()
+    approval.live = true
+    approval.working = true
+    approval.needsInput = 1
+    approval.pendingSummary = "Allow bash?"
+    approval.model = "Claude Opus 4.5"
+    approval.thinking = "high"
+    approval.contextPercent = 18
+    approval.runningSubagents = 2
+    var working = HostStatus()
+    working.live = true
+    working.working = true
+    working.model = "Claude Sonnet 4.5"
+    working.thinking = "medium"
+    working.contextPercent = 64
+    var idle = HostStatus()
+    idle.live = true
+    idle.model = "GPT-5"
+    idle.thinking = "low"
+    idle.contextPercent = 9
+    return [
+        HostEntry(id: "d1", name: "Work laptop", relayHost: "my.omp.sh", canWrite: true, lastConnectedMs: nowMs, title: "Rate-limit bookings API", status: approval),
+        HostEntry(id: "d2", name: "Build box", relayHost: "my.omp.sh", canWrite: true, lastConnectedMs: nowMs, title: "Honor Retry-After in backoff", status: working),
+        HostEntry(id: "d3", name: "Home desktop", relayHost: "my.omp.sh", canWrite: false, lastConnectedMs: nowMs, title: "Migrate to Bun 1.4", status: idle),
+        HostEntry(id: "d4", name: "my.omp.sh", relayHost: "my.omp.sh", canWrite: true, lastConnectedMs: nowMs - 2 * 3_600_000, title: "Fix relay keepalive"),
+    ]
+}

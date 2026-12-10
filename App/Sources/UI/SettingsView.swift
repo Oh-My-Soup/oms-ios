@@ -125,6 +125,9 @@ struct SettingsView: View {
 
     private var generalSection: some View {
         Section {
+            Toggle(isOn: $settings.stayConnected) {
+                Label { Text("Stay Connected in Background") } icon: { IconTile("antenna.radiowaves.left.and.right", color: .green) }
+            }
             Toggle(isOn: $settings.haptics) {
                 Label { Text("Haptics") } icon: { IconTile("iphone.radiowaves.left.and.right", color: .pink) }
             }
@@ -140,7 +143,7 @@ struct SettingsView: View {
         } header: {
             Text("General")
         } footer: {
-            Text("The name shown to the host when you join a session. Applies to the next connection.")
+            Text("Stay Connected keeps sessions live while oms remote is in the background, so approvals and questions still arrive. It plays silent audio while a session is connected, which uses some battery. Device Name is shown to the host and applies to the next connection.")
         }
     }
 

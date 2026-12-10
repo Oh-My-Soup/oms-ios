@@ -606,6 +606,8 @@ public struct SessionUiState: Sendable, Hashable {
     public var commandRuns: [CommandRun]
     /// Set when a rewind finished; hand it to `RemoteActions.consumeRewoundPrompt` once it is in the composer.
     public var rewoundPrompt: RewoundPrompt?
+    /// The subagent transcript `RemoteActions.watchAgent` follows.
+    public var agentView: AgentTranscriptView?
 
     public init(
         connection: ConnectionStatus,
@@ -624,7 +626,8 @@ public struct SessionUiState: Sendable, Hashable {
         models: ModelCatalog? = nil,
         loadingModels: Bool = false,
         commandRuns: [CommandRun] = [],
-        rewoundPrompt: RewoundPrompt? = nil
+        rewoundPrompt: RewoundPrompt? = nil,
+        agentView: AgentTranscriptView? = nil
     ) {
         self.connection = connection
         self.hostLabel = hostLabel
@@ -643,6 +646,24 @@ public struct SessionUiState: Sendable, Hashable {
         self.loadingModels = loadingModels
         self.commandRuns = commandRuns
         self.rewoundPrompt = rewoundPrompt
+        self.agentView = agentView
+    }
+}
+
+/// A subagent's own transcript, read from its session file on the host.
+public struct AgentTranscriptView: Sendable, Hashable {
+    public var agentId: String
+    public var items: [TranscriptItem]
+    /// Nothing read yet.
+    public var loading: Bool
+    /// Why the transcript can't be shown (terminal; no retry until watched again).
+    public var error: String?
+
+    public init(agentId: String, items: [TranscriptItem] = [], loading: Bool = false, error: String? = nil) {
+        self.agentId = agentId
+        self.items = items
+        self.loading = loading
+        self.error = error
     }
 }
 
@@ -687,6 +708,8 @@ public protocol RemoteActions: AnyObject, Sendable {
     func rewind(entryId: String)
     /// The composer took `RewoundPrompt` `id`.
     func consumeRewoundPrompt(id: Int64)
+    /// Follow a subagent's transcript in `SessionUiState.agentView` (nil stops following).
+    func watchAgent(_ agentId: String?)
 }
 
 /// No-op defaults for the optional (newer-host) actions, like the Kotlin interface defaults.
@@ -701,6 +724,7 @@ public extension RemoteActions {
     func dismissCommandRun(id: Int64) {}
     func rewind(entryId: String) {}
     func consumeRewoundPrompt(id: Int64) {}
+    func watchAgent(_ agentId: String?) {}
 }
 
 /// One-shot events for notifications.

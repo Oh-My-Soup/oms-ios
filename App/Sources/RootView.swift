@@ -42,7 +42,6 @@ struct RootView: View {
     private var homeRoute: some View {
         HomeScreen(
             hosts: model.hosts,
-            activeHostId: model.activeHostId,
             linkError: model.linkError,
             notificationsBlocked: model.notificationsBlocked,
             onOpenHost: { model.openHost($0) },
@@ -50,6 +49,7 @@ struct RootView: View {
             onPasteLink: { link, name in model.pasteLink(link, name: name) },
             onRenameHost: { host, name in model.rename(host, to: name) },
             onDeleteHost: { model.delete($0) },
+            onDisconnectHost: { model.disconnect($0) },
             onRequestNotifications: { model.requestNotifications() },
             onOpenDemo: { model.openDemo() }
         )
@@ -85,7 +85,9 @@ private struct DemoRoute: View {
     var body: some View {
         SessionScreen(
             state: state,
-            actions: NoopActions.shared,
+            actions: DemoActions { id in
+                state.agentView = id.map { demoAgentTranscript(agentId: $0) }
+            },
             onBack: { model.goHome() },
             onDisconnect: { model.goHome() },
             onRescan: { model.startScan() }

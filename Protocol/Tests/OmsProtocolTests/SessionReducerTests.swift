@@ -368,6 +368,46 @@ final class SessionReducerTests: XCTestCase {
         XCTAssertNil(r.uiState().agents.first?.progress, "two consecutive unlisted rosters prune it")
     }
 
+    func testWatchedSubagentTranscriptIsReadByOffsetAndPolled() throws {
+        let r = reducer()
+        r.feed(welcome(entryCount: 0), chunk(true))
+        r.feed(#"{"t":"agents","agents":[{"id":"0-Explore","displayName":"Explore","kind":"sub","status":"running","hasSessionFile":true}]}"#)
+        r.watchAgent("0-Explore")
+        let first = try XCTUnwrap(sent("fetch-transcript").last)
+        XCTAssertEqual("0-Explore", first.str("agentId"))
+        XCTAssertEqual(0, first.long("fromByte"))
+        XCTAssertEqual(true, r.uiState().agentView?.loading)
+
+        let lines = #"{"type":"session","id":"s"}"# + "\n" + user("u1", "scan the repo") + "\n"
+            + assistant("a1", #"[{"type":"text","text":"Found 3 callers."}]"#) + "\n"
+        r.feed(#"{"t":"transcript","reqId":\#(first.long("reqId")!),"text":\#(JSON.encode(.string(lines))),"newSize":300}"#)
+        let view = try XCTUnwrap(r.uiState().agentView)
+        XCTAssertFalse(view.loading)
+        XCTAssertEqual(["u1", "a1"], view.items.map(\.key))
+        // Text came back, so it reads on from the new offset right away.
+        let next = try XCTUnwrap(sent("fetch-transcript").last)
+        XCTAssertEqual(300, next.long("fromByte"))
+
+        // Caught up: an empty read arms the poll timer instead of reading again.
+        let count = sent("fetch-transcript").count
+        r.feed(#"{"t":"transcript","reqId":\#(next.long("reqId")!),"text":"","newSize":300}"#)
+        XCTAssertEqual(count, sent("fetch-transcript").count)
+        XCTAssertNotNil(effects.timers[.agentTranscript])
+
+        r.watchAgent(nil)
+        XCTAssertNil(r.uiState().agentView)
+    }
+
+    func testSubagentTranscriptErrorIsShownAndNotRetried() throws {
+        let r = reducer()
+        r.feed(welcome(entryCount: 0), chunk(true))
+        r.watchAgent("1-Docs")
+        let request = try XCTUnwrap(sent("fetch-transcript").last)
+        r.feed(#"{"t":"transcript","reqId":\#(request.long("reqId")!),"text":"","newSize":0,"error":"no such agent"}"#)
+        XCTAssertEqual("no such agent", r.uiState().agentView?.error)
+        XCTAssertNil(effects.timers[.agentTranscript])
+    }
+
     func testV3HostMismatchSwitchesTheSessionToV3AndRejoins() {
         let r = reducer()
         r.downgrade(to: 3)

@@ -30,34 +30,42 @@ final class AppModel {
         if LaunchSwitches.openDemo { screen = .demo }
     }
 
-    /// Saved hosts, most recently connected first (never-connected last, in saved order).
+    /// Saved hosts, most recently connected first (never-connected last, in saved order), with the
+    /// live state of their sessions.
     var hosts: [HostEntry] {
-        hub.hosts.enumerated()
+        if LaunchSwitches.demoHosts { return demoHostEntries() }
+        return hub.hosts.enumerated()
             .sorted { a, b in
                 let ta = a.element.lastConnectedMs ?? 0
                 let tb = b.element.lastConnectedMs ?? 0
                 return ta != tb ? ta > tb : a.offset < b.offset
             }
             .map { _, host in
-                HostEntry(
-                    id: host.id, name: host.name, relayHost: host.relayHost,
-                    canWrite: host.canWrite, lastConnectedMs: host.lastConnectedMs
+                let store = hub.sessions[host.id]
+                let live = store.map { !$0.isTerminal } ?? false
+                let state = live ? store?.state : nil
+                var title = host.lastTitle
+                if let current = state?.header?.title, !current.isWhitespaceOnly, current != "session" { title = current }
+                return HostEntry(
+                    id: host.id,
+                    name: host.name,
+                    relayHost: host.relayHost,
+                    canWrite: host.canWrite,
+                    lastConnectedMs: host.lastConnectedMs,
+                    title: title,
+                    status: HostStatus(state: state, live: live)
                 )
             }
     }
 
-    var activeHostId: String? { hub.activeHostId }
     var session: SessionStore? { hub.session }
 
     // MARK: Home
 
-    func openHost(_ host: HostEntry) {
-        if host.id == activeHostId, session != nil {
-            screen = .session
-        } else {
-            connect(host.id)
-        }
-    }
+    func openHost(_ host: HostEntry) { connect(host.id) }
+
+    /// Leaves one host's room from Home.
+    func disconnect(_ host: HostEntry) { hub.disconnect(host.id) }
 
     func pasteLink(_ text: String, name: String) { addAndConnect(text, name: name) }
 
@@ -83,9 +91,13 @@ final class AppModel {
         leaveSessionIfGone()
     }
 
-    /// From a notification: show the current session if there is one.
-    func openSession() {
-        if session != nil { screen = .session }
+    /// From a notification: show that room's session (or the current one).
+    func openSession(roomId: String? = nil) {
+        if let roomId, hub.show(roomId: roomId) {
+            screen = .session
+        } else if session != nil {
+            screen = .session
+        }
     }
 
     func openDemo() { screen = .demo }

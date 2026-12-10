@@ -12,4 +12,6 @@ struct SavedHost: Codable, Hashable, Identifiable {
     var canWrite: Bool
     /// Epoch millis of the last successful connect, or nil if never connected.
     var lastConnectedMs: Int64?
+    /// The agent session's title the last time it was seen (shown on Home instead of the relay host).
+    var lastTitle: String?
 }
