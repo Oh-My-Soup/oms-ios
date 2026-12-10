@@ -10,7 +10,14 @@ jobs:
   build:
     runs-on: macos-26
     steps:
-      - uses: actions/checkout@v4
+      # This repo uses SHA-256 object ids, which actions/checkout cannot fetch (it inits a SHA-1
+      # repo first). A plain clone detects the object format.
+      - name: Checkout
+        run: |
+          git clone --no-checkout "https://github.com/${GITHUB_REPOSITORY}.git" .
+          git fetch origin "$GITHUB_SHA"
+          git checkout --detach "$GITHUB_SHA"
+          git log --oneline -1
 
       - name: Select Xcode 26
         run: |
@@ -46,7 +53,7 @@ jobs:
           cp -R build/Build/Products/Release-iphoneos/OmsRemote.app Payload/
           zip -qr OmsRemote-unsigned.ipa Payload
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: oms-remote-ios-unsigned
           path: OmsRemote-unsigned.ipa
