@@ -229,29 +229,29 @@ private struct ApprovalBody: View {
             Button { onPick(label) } label: {
                 Label(label, systemImage: "checkmark")
                     .lineLimit(2)
-                    .frame(maxWidth: .infinity, minHeight: 30)
+                    .frame(maxWidth: .infinity, minHeight: 22)
             }
             .buttonStyle(.glassProminent)
-            .controlSize(.large)
+            .controlSize(.regular)
             .disabled(!enabled)
         } else if label == request.denyLabel {
             Button(role: .destructive) { onPick(label) } label: {
                 Label(label, systemImage: "xmark")
                     .lineLimit(2)
-                    .frame(maxWidth: .infinity, minHeight: 30)
+                    .frame(maxWidth: .infinity, minHeight: 22)
             }
             .buttonStyle(.glass)
             .tint(.red)
-            .controlSize(.large)
+            .controlSize(.regular)
             .disabled(!enabled)
         } else {
             Button { onPick(label) } label: {
                 Text(label)
                     .lineLimit(2)
-                    .frame(maxWidth: .infinity, minHeight: 30)
+                    .frame(maxWidth: .infinity, minHeight: 22)
             }
             .buttonStyle(.glass)
-            .controlSize(.large)
+            .controlSize(.regular)
             .disabled(!enabled)
         }
     }
@@ -343,7 +343,7 @@ private struct OptionRow: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
-            .frame(minHeight: 48)
+            .frame(minHeight: 44)
             .background(
                 highlighted ? Color.accentColor.opacity(0.14) : Color.clear,
                 in: .rect(cornerRadius: 14)
@@ -388,7 +388,7 @@ private struct SentinelButton: View {
                     .buttonStyle(.glass)
             }
         }
-        .controlSize(.large)
+        .controlSize(.regular)
         .disabled(!enabled)
     }
 }
@@ -487,7 +487,7 @@ private struct EditorBody: View {
             }
             .buttonStyle(.glassProminent)
         }
-        .controlSize(.large)
+        .controlSize(.regular)
         .disabled(!enabled)
     }
 }

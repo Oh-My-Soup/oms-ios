@@ -2,8 +2,8 @@ import OmsProtocol
 import SwiftUI
 
 /*
- * Prompt composer (port of Composer.kt): a floating Liquid Glass bar at the bottom of the session.
- * The text field is a glass rounded rect; send / stop are prominent glass circles that morph.
+ * Prompt composer (port of Composer.kt): one floating Liquid Glass capsule (Messages-style) holding
+ * the `/` commands button, the multi-line field and a single trailing send / stop button that morphs.
  */
 
 /// What the composer warns about when the user chose to type instead of answering a pending request.
@@ -35,7 +35,6 @@ struct Composer: View {
     var onDismissRun: () -> Void = {}
     var onCancelRun: () -> Void = {}
 
-    @Namespace private var glass
     @FocusState private var focused: Bool
     @State private var sendTick = 0
 
@@ -81,6 +80,16 @@ struct Composer: View {
 
     private var hasText: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
+    /// What the single trailing button inside the capsule does.
+    private enum ActionMode: Equatable {
+        case idle, send, run, stop
+    }
+
+    private var mode: ActionMode {
+        if hasText { return isCommand ? .run : .send }
+        return isStreaming ? .stop : .idle
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let run {
@@ -96,93 +105,158 @@ struct Composer: View {
             } else if commandsUnsupported {
                 CommandsUnsupportedHint()
             }
-            if isStreaming || queuedCount > 0 {
-                HStack(spacing: 8) {
-                    Text(isStreaming ? "Sending now steers the current turn" : "")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if queuedCount > 0 { QueuedBadge(count: queuedCount) }
-                }
-                .padding(.horizontal, 8)
+            if queuedCount > 0 {
+                QueuedBadge(count: queuedCount)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.horizontal, 4)
+                    .transition(.opacity)
             }
             inputRow
         }
         .padding(.horizontal, 12)
         .padding(.top, 6)
-        .padding(.bottom, 8)
-        .animation(.smooth(duration: 0.25), value: isStreaming)
+        .padding(.bottom, 6)
+        .animation(.smooth(duration: 0.25), value: queuedCount > 0)
         .animation(.smooth(duration: 0.25), value: run?.id)
         .animation(.smooth(duration: 0.25), value: pendingNotice)
         .appHaptic(.impact(weight: .light), trigger: sendTick)
     }
 
+    /// One Messages-style glass capsule: `/` button, the field, and the send / stop button.
     private var inputRow: some View {
-        GlassEffectContainer(spacing: 10) {
-            HStack(alignment: .bottom, spacing: 10) {
-                HStack(alignment: .bottom, spacing: 4) {
-                    if let onOpenCommands {
-                        Button(action: onOpenCommands) {
-                            Text("/")
-                                .font(.system(.body, design: .monospaced).weight(.bold))
-                                .foregroundStyle(.tint)
-                                .frame(width: 32, height: 32)
-                                .contentShape(.rect)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!canSend)
-                        .accessibilityLabel("Commands")
-                    }
-                    TextField(placeholder, text: $text, axis: .vertical)
-                        .font(isCommand ? Oms.mono : Oms.body)
-                        .lineLimit(1...6)
-                        .textInputAutocapitalization(isCommand ? .never : .sentences)
-                        .autocorrectionDisabled(isCommand)
-                        .focused($focused)
-                        .padding(.vertical, 7)
+        HStack(alignment: .bottom, spacing: 6) {
+            if let onOpenCommands {
+                Button(action: onOpenCommands) {
+                    Text("/")
+                        .font(.system(.subheadline, design: .monospaced).weight(.bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .background(.fill.tertiary, in: .circle)
+                        .contentShape(.circle)
                 }
-                .padding(.leading, onOpenCommands == nil ? 16 : 8)
-                .padding(.trailing, 14)
-                .padding(.vertical, 5)
-                .frame(minHeight: 48)
-                .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 24))
-                .glassEffectID("field", in: glass)
-
-                if isStreaming {
-                    Button(action: onStop) {
-                        Group {
-                            if isAborting {
-                                ProgressView().tint(.white)
-                            } else {
-                                Image(systemName: "stop.fill")
-                                    .font(.system(size: 17, weight: .semibold))
-                            }
-                        }
-                        .frame(width: 48, height: 48)
-                    }
-                    .buttonStyle(.glassProminent)
-                    .buttonBorderShape(.circle)
-                    .tint(.red)
-                    .disabled(!canSend || isAborting)
-                    .accessibilityLabel("Stop agent")
-                    .glassEffectID("stop", in: glass)
-                }
-
-                Button {
-                    sendTick += 1
-                    onSend()
-                } label: {
-                    Image(systemName: isCommand ? "play.fill" : "arrow.up")
-                        .font(.system(size: 18, weight: .bold))
-                        .contentTransition(.symbolEffect(.replace))
-                        .frame(width: 48, height: 48)
-                }
-                .buttonStyle(.glassProminent)
-                .buttonBorderShape(.circle)
-                .disabled(!canSend || !hasText)
-                .accessibilityLabel(isCommand ? "Run command" : "Send")
-                .glassEffectID("send", in: glass)
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+                .padding(.bottom, 2)
+                .accessibilityLabel("Commands")
             }
+            TextField(placeholder, text: $text, axis: .vertical)
+                .font(isCommand ? Oms.mono : .body)
+                .lineLimit(1...6)
+                .textInputAutocapitalization(isCommand ? .never : .sentences)
+                .autocorrectionDisabled(isCommand)
+                .focused($focused)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if isStreaming && hasText {
+                // Sending steers the running turn; stop stays one tap away.
+                stopButton(size: 28)
+                    .padding(.bottom, 2)
+                    .transition(.scale(scale: 0.5).combined(with: .opacity))
+            }
+            actionButton
+        }
+        .padding(.leading, onOpenCommands == nil ? 14 : 6)
+        .padding(.trailing, 6)
+        .padding(.vertical, 6)
+        .frame(minHeight: 44)
+        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 22))
+        .animation(.snappy(duration: 0.2), value: mode)
+        .animation(.snappy(duration: 0.2), value: isStreaming && hasText)
+    }
+
+    private var actionButton: some View {
+        let mode = self.mode
+        return Button {
+            switch mode {
+            case .send, .run:
+                sendTick += 1
+                onSend()
+            case .stop:
+                onStop()
+            case .idle:
+                break
+            }
+        } label: {
+            ZStack {
+                Circle().fill(actionFill(mode))
+                Image(systemName: actionSymbol(mode))
+                    .font(.system(size: mode == .stop ? 12 : 15, weight: .bold))
+                    .foregroundStyle(actionGlyph(mode))
+                    .contentTransition(.symbolEffect(.replace))
+                    .opacity(mode == .stop && isAborting ? 0 : 1)
+                if mode == .stop && isAborting {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(.red)
+                }
+            }
+            .frame(width: 32, height: 32)
+            .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .disabled(actionDisabled(mode))
+        .accessibilityLabel(actionLabel(mode))
+    }
+
+    private func stopButton(size: CGFloat) -> some View {
+        Button(action: onStop) {
+            ZStack {
+                Circle().fill(Color.red.opacity(0.18))
+                if isAborting {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(.red)
+                } else {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(Color.red)
+                }
+            }
+            .frame(width: size, height: size)
+            .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .disabled(!canSend || isAborting)
+        .accessibilityLabel("Stop agent")
+    }
+
+    private func actionSymbol(_ mode: ActionMode) -> String {
+        switch mode {
+        case .idle, .send: return "arrow.up"
+        case .run: return "play.fill"
+        case .stop: return "stop.fill"
+        }
+    }
+
+    private func actionFill(_ mode: ActionMode) -> Color {
+        switch mode {
+        case .send, .run: return canSend ? Color.accentColor : Color(.tertiarySystemFill)
+        case .stop: return Color.red.opacity(0.18)
+        case .idle: return Color(.tertiarySystemFill)
+        }
+    }
+
+    private func actionGlyph(_ mode: ActionMode) -> Color {
+        switch mode {
+        case .send, .run: return canSend ? Color.white : Color(.tertiaryLabel)
+        case .stop: return Color.red
+        case .idle: return Color(.tertiaryLabel)
+        }
+    }
+
+    private func actionDisabled(_ mode: ActionMode) -> Bool {
+        switch mode {
+        case .send, .run: return !canSend
+        case .stop: return !canSend || isAborting
+        case .idle: return true
+        }
+    }
+
+    private func actionLabel(_ mode: ActionMode) -> String {
+        switch mode {
+        case .run: return "Run command"
+        case .stop: return "Stop agent"
+        case .send, .idle: return isStreaming ? "Steer agent" : "Send"
         }
     }
 

@@ -459,10 +459,10 @@ private struct SessionTitle: View {
     let onModels: (() -> Void)?
 
     var body: some View {
-        VStack(spacing: 1) {
+        VStack(spacing: 0) {
             HStack(spacing: 6) {
                 ConnectionDot(phase: phase)
-                Text(header?.title ?? hostLabel)
+                Text(displayTitle)
                     .font(.headline)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -478,52 +478,55 @@ private struct SessionTitle: View {
         .frame(maxWidth: 260)
     }
 
-    private var subtitleText: String {
-        guard let header else { return phase == .connecting ? "Connecting…" : hostLabel }
-        var parts: [String] = []
-        if let cwd = header.cwd, !cwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            parts.append(shortenPath(cwd, maxLen: 24))
+    /// The title without glyphs iOS cannot draw (terminal icon-font / private-use characters show as
+    /// a boxed "?").
+    private var displayTitle: String {
+        let raw = header?.title ?? hostLabel
+        var scalars = String.UnicodeScalarView()
+        for scalar in raw.unicodeScalars {
+            switch scalar.properties.generalCategory {
+            case .privateUse, .unassigned, .surrogate:
+                continue
+            default:
+                scalars.append(scalar)
+            }
         }
-        if let model = header.modelName ?? header.modelId { parts.append(model) }
-        let joined = parts.joined(separator: " · ")
-        return joined.isEmpty ? hostLabel : joined
+        let cleaned = String(scalars).trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? raw : cleaned
     }
 
+    private var modelText: String {
+        guard let header else { return phase == .connecting ? "Connecting…" : hostLabel }
+        if let model = header.modelName ?? header.modelId,
+           !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return model
+        }
+        if let cwd = header.cwd, !cwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return shortenPath(cwd, maxLen: 24)
+        }
+        return hostLabel
+    }
+
+    /// model · thinking level · context ring, all plain secondary text.
     private var subtitle: some View {
-        HStack(spacing: 6) {
-            Text(subtitleText)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+        HStack(spacing: 4) {
+            Text(modelText)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .layoutPriority(-1)
             if let level = header?.thinkingLevel, !level.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                ThinkingLevelChip(level: level)
+                Text("·")
+                Text(level)
+                    .lineLimit(1)
+                    .accessibilityLabel("Thinking level \(level)")
             }
             if let percent = header?.contextPercent, AppSettings.shared.showTokenUsage {
+                Text("·")
                 ContextMeter(percent: percent)
             }
         }
-    }
-}
-
-private struct ThinkingLevelChip: View {
-    let level: String
-
-    var body: some View {
-        HStack(spacing: 2) {
-            Image(systemName: "brain")
-                .font(.system(size: 9, weight: .semibold))
-            Text(level)
-                .font(.caption2.weight(.semibold))
-                .lineLimit(1)
-        }
+        .font(.caption2)
         .foregroundStyle(.secondary)
-        .padding(.horizontal, 5)
-        .padding(.vertical, 1)
-        .background(.fill.tertiary, in: .capsule)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Thinking level \(level)")
     }
 }
 
@@ -532,7 +535,7 @@ private struct ContextMeter: View {
 
     var body: some View {
         let rounded = min(max(Int(percent.rounded()), 0), 100)
-        let color: Color = percent >= 90 ? .red : (percent >= 75 ? Oms.Status.warn : .accentColor)
+        let color: Color = percent >= 90 ? .red : (percent >= 75 ? Oms.Status.warn : .secondary)
         HStack(spacing: 3) {
             ZStack {
                 Circle()
@@ -542,9 +545,9 @@ private struct ContextMeter: View {
                     .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                     .rotationEffect(.degrees(-90))
             }
-            .frame(width: 10, height: 10)
+            .frame(width: 12, height: 12)
             Text("\(rounded)%")
-                .font(.caption2.weight(.medium))
+                .font(.caption2)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
                 .contentTransition(.numericText(value: Double(rounded)))

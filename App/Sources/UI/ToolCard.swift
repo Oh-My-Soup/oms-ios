@@ -5,7 +5,8 @@ import SwiftUI
  * Tool call card (port of ToolCard.kt) plus small shared pieces other screens use:
  * ToolStatusIndicator, SectionLabel, ImagesLabel, MonoBlock, ScrollableMonoBox.
  *
- * Content, not chrome: subtle filled rounded rect, no borders except a red hairline on errors.
+ * Content, not chrome: compact rows on a subtle filled rounded rect (grouped per assistant message
+ * by `ToolGroup`), no borders except a red hairline on errors.
  */
 
 private let collapsedLines = 12
@@ -14,21 +15,45 @@ private let collapsedLineChars = 400
 private let expandedLineChars = 4_000
 private let expandedMaxChars = 80_000
 
-/// Collapsible card for one tool call (inside assistant messages and as standalone tool rows).
+/// Corner radius of tool rows and tool groups.
+private let toolRadius: CGFloat = 12
+
+/// Collapsible compact row for one tool call (inside assistant messages and as standalone tool rows).
+/// Standalone it draws its own rounded fill; inside a `ToolGroup` the group draws it.
 struct ToolCard: View, Equatable {
     let call: ToolCallView
+    let standalone: Bool
 
     @State private var expanded: Bool
 
     /// `initiallyExpanded` comes from Settings › Expand Tool Output; the user can still toggle each card.
-    init(call: ToolCallView, initiallyExpanded: Bool = false) {
+    init(call: ToolCallView, initiallyExpanded: Bool = false, standalone: Bool = true) {
         self.call = call
+        self.standalone = standalone
         _expanded = State(initialValue: initiallyExpanded)
     }
 
-    static func == (lhs: ToolCard, rhs: ToolCard) -> Bool { lhs.call == rhs.call }
+    static func == (lhs: ToolCard, rhs: ToolCard) -> Bool {
+        lhs.standalone == rhs.standalone && lhs.call == rhs.call
+    }
 
     var body: some View {
+        if standalone {
+            content
+                .background(.fill.quaternary, in: .rect(cornerRadius: toolRadius, style: .continuous))
+                .overlay {
+                    if call.status == .error {
+                        RoundedRectangle(cornerRadius: toolRadius, style: .continuous)
+                            .strokeBorder(Color.red.opacity(0.45), lineWidth: 0.5)
+                    }
+                }
+                .clipShape(.rect(cornerRadius: toolRadius, style: .continuous))
+        } else {
+            content
+        }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
             if expanded {
@@ -36,55 +61,48 @@ struct ToolCard: View, Equatable {
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
-        .background(.fill.quaternary, in: .rect(cornerRadius: Oms.cardRadius))
-        .overlay {
-            if call.status == .error {
-                RoundedRectangle(cornerRadius: Oms.cardRadius)
-                    .strokeBorder(Color.red.opacity(0.45), lineWidth: 1)
-            }
-        }
-        .clipShape(.rect(cornerRadius: Oms.cardRadius))
     }
 
     private var header: some View {
         Button {
             withAnimation(.snappy(duration: 0.25)) { expanded.toggle() }
         } label: {
-            HStack(spacing: 10) {
-                ToolIconBadge(name: call.name, running: call.status == .running)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: toolIcon(call.name))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(call.status == .error ? AnyShapeStyle(Color.red) : AnyShapeStyle(.secondary))
+                    .symbolEffect(.pulse, options: .repeating, isActive: call.status == .running)
+                    .frame(width: 18)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(call.name)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                             .layoutPriority(1)
-                        let summary = firstLine(call.summary)
-                        if !summary.trimmingCharacters(in: .whitespaces).isEmpty {
+                        let summary = firstLine(call.summary).trimmingCharacters(in: .whitespaces)
+                        if !summary.isEmpty {
                             Text(summary)
                                 .font(Oms.monoSmall)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
-                                .truncationMode(.tail)
+                                .truncationMode(looksLikePath(summary) ? .middle : .tail)
                         }
                     }
                     if let intent = call.intent, !intent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         Text(intent)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                ToolStatusIndicator(status: call.status)
-                Image(systemName: "chevron.down")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-                    .rotationEffect(.degrees(expanded ? 180 : 0))
+                ToolStatusIndicator(status: call.status, size: 12)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(minHeight: 36)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -94,19 +112,48 @@ struct ToolCard: View, Equatable {
     private func firstLine(_ text: String) -> String {
         text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
     }
+
+    /// Paths keep their file name visible (middle truncation); commands keep their start.
+    private func looksLikePath(_ text: String) -> Bool {
+        text.contains("/") && !text.contains(" ")
+    }
 }
 
-private struct ToolIconBadge: View {
-    let name: String
-    let running: Bool
+/// Consecutive tool calls of one assistant message in one rounded container with hairline
+/// dividers between rows (like an inset grouped list section).
+struct ToolGroup: View, Equatable {
+    let calls: [ToolCallView]
+    let initiallyExpanded: Bool
+
+    init(calls: [ToolCallView], initiallyExpanded: Bool = false) {
+        self.calls = calls
+        self.initiallyExpanded = initiallyExpanded
+    }
+
+    static func == (lhs: ToolGroup, rhs: ToolGroup) -> Bool {
+        lhs.initiallyExpanded == rhs.initiallyExpanded && lhs.calls == rhs.calls
+    }
 
     var body: some View {
-        Image(systemName: toolIcon(name))
-            .font(.system(size: 15, weight: .medium))
-            .foregroundStyle(.tint)
-            .symbolEffect(.pulse, options: .repeating, isActive: running)
-            .frame(width: 30, height: 30)
-            .background(Color.accentColor.opacity(0.12), in: .rect(cornerRadius: 8))
+        let failed = calls.contains { $0.status == .error }
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(calls.enumerated()), id: \.element.toolCallId) { index, call in
+                if index > 0 {
+                    Divider().padding(.leading, 36)
+                }
+                ToolCard(call: call, initiallyExpanded: initiallyExpanded, standalone: false)
+                    .equatable()
+                    .id(call.toolCallId)
+            }
+        }
+        .background(.fill.quaternary, in: .rect(cornerRadius: toolRadius, style: .continuous))
+        .overlay {
+            if failed {
+                RoundedRectangle(cornerRadius: toolRadius, style: .continuous)
+                    .strokeBorder(Color.red.opacity(0.35), lineWidth: 0.5)
+            }
+        }
+        .clipShape(.rect(cornerRadius: toolRadius, style: .continuous))
     }
 }
 
@@ -123,15 +170,14 @@ struct ToolStatusIndicator: View {
         switch status {
         case .running:
             ProgressView()
-                .controlSize(.small)
-                .frame(width: size, height: size)
+                .controlSize(.mini)
+                .frame(width: max(size, 14), height: max(size, 14))
                 .accessibilityLabel("Running")
         case .done:
-            Image(systemName: "checkmark.circle.fill")
-                .resizable()
-                .scaledToFit()
-                .frame(width: size, height: size)
+            Image(systemName: "checkmark")
+                .font(.system(size: size * 0.9, weight: .bold))
                 .foregroundStyle(Oms.Status.live)
+                .frame(width: size, height: size)
                 .accessibilityLabel("Done")
         case .error:
             Image(systemName: "xmark.circle.fill")
@@ -150,7 +196,7 @@ private struct ToolDetails: View {
     let call: ToolCallView
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             Divider()
             let args = call.argsJson.trimmingCharacters(in: .whitespacesAndNewlines)
             if !args.isEmpty && args != "{}" {
@@ -159,21 +205,21 @@ private struct ToolDetails: View {
             }
             if call.resultMissing {
                 Text("Result not on this page")
-                    .font(.footnote)
+                    .font(.caption)
                     .italic()
                     .foregroundStyle(.secondary)
             } else if let output = call.output {
                 SectionLabel(outputLabel)
                 if output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Text("(no output)")
-                        .font(Oms.mono)
+                        .font(Oms.monoSmall)
                         .foregroundStyle(.secondary)
                 } else {
                     MonoBlock(text: output, isError: call.status == .error)
                 }
             } else if call.status == .running {
                 Text("Waiting for output…")
-                    .font(.footnote)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
             }
             if call.imageCount > 0 {
@@ -181,8 +227,8 @@ private struct ToolDetails: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 12)
+        .padding(.horizontal, 10)
+        .padding(.bottom, 10)
     }
 
     private var outputLabel: String {
@@ -249,7 +295,7 @@ struct MonoBlock: View, Equatable {
         VStack(alignment: .leading, spacing: 4) {
             ScrollView(.horizontal) {
                 Text(shown.text)
-                    .font(Oms.mono)
+                    .font(Oms.monoSmall)
                     .lineSpacing(Oms.monoLineSpacing)
                     .foregroundStyle(isError ? AnyShapeStyle(Color.red) : AnyShapeStyle(.primary))
                     .fixedSize(horizontal: true, vertical: true)
@@ -270,7 +316,7 @@ struct MonoBlock: View, Equatable {
                     withAnimation(.snappy(duration: 0.25)) { showAll.toggle() }
                 } label: {
                     Text(toggleLabel(collapsed))
-                        .font(.footnote.weight(.semibold))
+                        .font(.caption.weight(.semibold))
                 }
                 .buttonStyle(.borderless)
                 .padding(.horizontal, 10)
@@ -278,7 +324,7 @@ struct MonoBlock: View, Equatable {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.fill.tertiary, in: .rect(cornerRadius: 10))
+        .background(.fill.tertiary, in: .rect(cornerRadius: 8))
     }
 
     private func toggleLabel(_ collapsed: ClippedText) -> String {

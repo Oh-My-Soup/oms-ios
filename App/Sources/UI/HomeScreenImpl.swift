@@ -145,25 +145,27 @@ struct HomeScreenImpl: View {
     }
 
     private var actionBar: some View {
-        GlassEffectContainer(spacing: 12) {
-            HStack(spacing: 12) {
+        GlassEffectContainer(spacing: 10) {
+            HStack(spacing: 10) {
                 Button { pasteOpen = true } label: {
                     Label("Paste Link", systemImage: "link")
-                        .fontWeight(.medium)
-                        .frame(maxWidth: .infinity)
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: 170)
                 }
                 .buttonStyle(.glass)
                 Button(action: onScanQr) {
                     Label("Scan QR", systemImage: "qrcode.viewfinder")
-                        .fontWeight(.semibold)
-                        .frame(maxWidth: .infinity)
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: 170)
                 }
                 .buttonStyle(.glassProminent)
             }
-            .controlSize(.large)
+            .buttonBorderShape(.capsule)
+            .controlSize(.regular)
         }
+        .frame(maxWidth: .infinity)
         .padding(.horizontal, 20)
-        .padding(.top, 8)
+        .padding(.top, 6)
         .padding(.bottom, 4)
     }
 

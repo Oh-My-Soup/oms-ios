@@ -81,7 +81,7 @@ struct Transcript: View {
         // Hidden tool rows are left out of the stack (not rendered empty) so they add no spacing.
         let shown = display.hideTools ? items.filter { !$0.isToolRow } : items
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: 10) {
                 if hasOlder {
                     LoadOlderRow(loading: loadingOlder, onLoadOlder: onLoadOlder)
                         .id("__older__")
@@ -136,20 +136,22 @@ struct Transcript: View {
                     .padding(32)
             }
         }
-        .overlay(alignment: .bottomTrailing) {
+        .overlay(alignment: .bottom) {
             if !follow && !atBottom {
                 Button {
                     follow = true
                     withAnimation(.smooth) { position.scrollTo(edge: .bottom) }
                 } label: {
                     Image(systemName: "arrow.down")
-                        .font(.system(size: 17, weight: .semibold))
-                        .frame(width: 44, height: 44)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 34, height: 34)
+                        .contentShape(.circle)
                 }
-                .buttonStyle(.glass)
-                .buttonBorderShape(.circle)
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .circle)
                 .accessibilityLabel("Jump to latest")
-                .padding(16)
+                .padding(.bottom, 8)
                 .transition(.scale(scale: 0.6).combined(with: .opacity))
             }
         }
@@ -223,14 +225,8 @@ private struct UserBubble: View {
             }
             .foregroundStyle(.white)
             .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(
-                Color.accentColor,
-                in: UnevenRoundedRectangle(
-                    topLeadingRadius: 20, bottomLeadingRadius: 20, bottomTrailingRadius: 6, topTrailingRadius: 20,
-                    style: .continuous
-                )
-            )
+            .padding(.vertical, 9)
+            .background(Color.accentColor, in: .rect(cornerRadius: 18, style: .continuous))
             .contextMenu {
                 Button("Copy", systemImage: "doc.on.doc") {
                     UIPasteboard.general.string = item.text
@@ -241,7 +237,8 @@ private struct UserBubble: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.leading, 40)
+        // Bubbles stay within ~85% of the row (no geometry reading in rows).
+        .padding(.leading, 52)
     }
 }
 
@@ -267,25 +264,33 @@ private struct AssistantMessage: View {
     let item: AssistantItem
     let display: TranscriptDisplay
 
+    /// What the message renders: consecutive tool blocks merge into one group; empty or
+    /// punctuation-only text and empty thinking render nothing.
+    private enum Segment {
+        case text(String)
+        case thinking(text: String, redacted: Bool, live: Bool)
+        case tools([ToolCallView])
+    }
+
+    /// A segment keyed by the offset of its first block (stable while the message streams).
+    private struct Piece: Identifiable {
+        let id: Int
+        let segment: Segment
+    }
+
     var body: some View {
         let blocks = item.blocks
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-                switch block {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(segments(blocks)) { piece in
+                switch piece.segment {
                 case .text(let markdown):
-                    if !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        MarkdownText(markdown)
-                    }
-                case .thinking(let text, let redacted):
-                    if !display.hideThinking {
-                        ThinkingBlock(text: text, redacted: redacted, live: item.streaming && index == blocks.count - 1)
-                            .equatable()
-                    }
-                case .tool(let call):
-                    if !display.hideTools {
-                        ToolCard(call: call, initiallyExpanded: display.expandTools).equatable()
-                            .id(call.toolCallId)
-                    }
+                    MarkdownText(markdown)
+                case .thinking(let text, let redacted, let live):
+                    ThinkingBlock(text: text, redacted: redacted, live: live)
+                        .equatable()
+                case .tools(let calls):
+                    ToolGroup(calls: calls, initiallyExpanded: display.expandTools)
+                        .equatable()
                 }
             }
             if display.hideTools {
@@ -299,6 +304,45 @@ private struct AssistantMessage: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func segments(_ blocks: [AssistantBlock]) -> [Piece] {
+        var out: [Piece] = []
+        var toolStart = -1
+        var tools: [ToolCallView] = []
+        func flushTools() {
+            if !tools.isEmpty { out.append(Piece(id: toolStart, segment: .tools(tools))) }
+            tools = []
+            toolStart = -1
+        }
+        for (index, block) in blocks.enumerated() {
+            switch block {
+            case .text(let markdown):
+                guard !isStrayText(markdown) else { continue }
+                flushTools()
+                out.append(Piece(id: index, segment: .text(markdown)))
+            case .thinking(let text, let redacted):
+                guard !display.hideThinking else { continue }
+                guard redacted || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                flushTools()
+                let live = item.streaming && index == blocks.count - 1
+                out.append(Piece(id: index, segment: .thinking(text: text, redacted: redacted, live: live)))
+            case .tool(let call):
+                guard !display.hideTools else { continue }
+                if tools.isEmpty { toolStart = index }
+                tools.append(call)
+            }
+        }
+        flushTools()
+        return out
+    }
+
+    /// Empty text, or a lone punctuation mark (".", "…", "-") some models emit between tool calls.
+    private func isStrayText(_ markdown: String) -> Bool {
+        let trimmed = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        guard trimmed.count == 1 else { return false }
+        return trimmed.unicodeScalars.allSatisfy { CharacterSet.punctuationCharacters.contains($0) }
     }
 
     private func isTool(_ block: AssistantBlock?) -> Bool {
@@ -406,8 +450,8 @@ extension MarkdownUI.Theme {
         .paragraph { configuration in
             configuration.label
                 .fixedSize(horizontal: false, vertical: true)
-                .relativeLineSpacing(.em(0.2))
-                .markdownMargin(top: .zero, bottom: .em(0.7))
+                .relativeLineSpacing(.em(0.15))
+                .markdownMargin(top: .zero, bottom: .em(0.5))
         }
         .blockquote { configuration in
             configuration.label
@@ -456,28 +500,32 @@ private struct ThinkingBlock: View, Equatable {
 
     private var canExpand: Bool { !redacted && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
+    private var title: String {
+        if redacted { return "Thinking (redacted)" }
+        return live ? "Thinking…" : "Thought"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
                 withAnimation(.snappy(duration: 0.25)) { expanded.toggle() }
             } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     Image(systemName: "brain")
+                        .font(.caption)
                         .symbolEffect(.pulse, options: .repeating, isActive: live)
-                    Text(redacted ? "thinking · redacted" : (live ? "Thinking…" : "Thinking"))
+                    Text(title)
+                        .font(.footnote)
                     if canExpand {
-                        Image(systemName: "chevron.down")
-                            .font(.caption.weight(.semibold))
-                            .rotationEffect(.degrees(expanded ? 180 : 0))
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                            .rotationEffect(.degrees(expanded ? 90 : 0))
                     }
                 }
-                .font(.subheadline.weight(.medium))
                 .foregroundStyle(.secondary)
-                .padding(.leading, 10)
-                .padding(.trailing, canExpand ? 8 : 12)
-                .padding(.vertical, 6)
-                .background(.fill.tertiary, in: .capsule)
-                .contentShape(.capsule)
+                .padding(.vertical, 2)
+                .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .disabled(!canExpand)
@@ -485,16 +533,15 @@ private struct ThinkingBlock: View, Equatable {
 
             if expanded && canExpand {
                 Text(text)
-                    .font(.subheadline)
-                    .italic()
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
-                    .padding(.leading, 12)
+                    .padding(.leading, 10)
                     .overlay(alignment: .leading) {
-                        Capsule().fill(Color(.separator)).frame(width: 2)
+                        Capsule().fill(.quaternary).frame(width: 2)
                     }
-                    .padding(.top, 8)
-                    .padding(.leading, 6)
+                    .padding(.top, 4)
+                    .padding(.leading, 4)
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
@@ -604,21 +651,16 @@ private struct WorkingRow: View {
     let aborting: Bool
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 6) {
             Image(systemName: "ellipsis")
-                .font(.body.weight(.bold))
-                .foregroundStyle(.tint)
-                .symbolEffect(.variableColor.iterative.dimInactiveLayers, options: .repeating)
+                .font(.footnote.weight(.semibold))
+                .symbolEffect(.variableColor.iterative, options: .repeating)
             Text(aborting ? "Stopping…" : "Working…")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .phaseAnimator([1.0, 0.45]) { view, alpha in
-                    view.opacity(alpha)
-                } animation: { _ in
-                    .easeInOut(duration: 0.8)
-                }
+                .font(.footnote)
         }
-        .padding(.vertical, 4)
+        .foregroundStyle(.secondary)
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
     }
 }
 
