@@ -623,17 +623,16 @@ private struct MarkerRow: View {
     var body: some View {
         HStack(spacing: 10) {
             line
-            HStack(spacing: 5) {
+            // One line that wins the width over the divider lines (it used to wrap in a narrow column).
+            Label {
+                Text(text).lineLimit(1).truncationMode(.middle)
+            } icon: {
                 Image(systemName: markerIcon(kind))
-                    .font(.caption)
-                Text(text)
-                    .font(.caption.weight(.medium))
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
             }
+            .labelStyle(.titleAndIcon)
+            .font(.caption.weight(.medium))
             .foregroundStyle(.secondary)
-            .frame(maxWidth: 280)
-            .fixedSize(horizontal: false, vertical: true)
+            .layoutPriority(1)
             line
         }
         .padding(.vertical, 2)
@@ -642,8 +641,7 @@ private struct MarkerRow: View {
     private var line: some View {
         Rectangle()
             .fill(Color(.separator))
-            .frame(height: 0.5)
-            .frame(maxWidth: .infinity)
+            .frame(minWidth: 12, maxWidth: .infinity, maxHeight: 0.5)
     }
 }
 

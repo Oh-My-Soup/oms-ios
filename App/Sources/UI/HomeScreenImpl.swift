@@ -278,19 +278,24 @@ private struct NotificationsRow: View {
 
 private struct EmptyHosts: View {
     var body: some View {
+        // Compact intro (a full ContentUnavailableView pushed the steps under the bottom buttons).
         Section {
-            ContentUnavailableView {
-                Label("No Hosts Yet", systemImage: "qrcode.viewfinder")
-            } description: {
-                Text("Pair with oms on your computer to follow the session, send prompts and answer approvals from your phone.")
+            HStack(spacing: 14) {
+                IconTile("qrcode.viewfinder", color: .indigo, size: 44)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("No Hosts Yet").font(.headline)
+                    Text("Pair with oms on your computer to follow the session and answer approvals from your phone.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            .listRowBackground(Color.clear)
-            .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 0, trailing: 0))
+            .padding(.vertical, 6)
         }
         Section {
             Step(number: 1) { Text(runCollab) }
             Step(number: 2) { Text("Tap Scan QR and point the camera at the code it prints.") }
-            Step(number: 3) { Text("That's it: the relay only forwards encrypted traffic, so it works anywhere, including over Tailscale.") }
+            Step(number: 3) { Text("Done. Traffic is end-to-end encrypted; the relay only forwards it.") }
         } header: {
             Text("How to Connect")
         }
